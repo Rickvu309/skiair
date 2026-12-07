@@ -40,13 +40,13 @@ const leftBehind = (dir: string): string[] => [
 
 const stack = (text: string): boolean => /\n\s+at /.test(text)
 
-const holdOpen = async (file: string, seconds: number, share: string): Promise<Promise<unknown>> => {
-  const held = spawn("powershell", ["-NoProfile", "-Command", `$f = [System.IO.File]::Open('${file.replaceAll("'", "''")}', 'Open', 'Read', '${share}'); Write-Output 'open'; Start-Sleep -Seconds ${String(seconds)}; $f.Close()`], {
+const holdOpen = async (file: string, seconds: number, share: string): Promise<{ readonly ended: Promise<unknown> }> => {
+  const held = spawn("powershell", ["-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'; $f = [System.IO.File]::Open('${file.replaceAll("'", "''")}', 'Open', 'Read', '${share}'); Write-Output 'open'; Start-Sleep -Seconds ${String(seconds)}; $f.Close()`], {
     stdio: ["ignore", "pipe", "inherit"],
   })
   const ended = new Promise((done) => held.on("exit", done))
   await new Promise<void>((done) => held.stdout.on("data", (chunk: Buffer) => chunk.toString("utf8").includes("open") && done()))
-  return ended
+  return { ended }
 }
 
 describe.runIf(windows)("a gold file another program holds open", () => {
@@ -54,8 +54,8 @@ describe.runIf(windows)("a gold file another program holds open", () => {
     const tries = await Promise.all(
       ["Read", "None"].map(async (share) => {
         const { dir, gold } = accepted()
-        label(dir, `Held three ${share}`)
-        const ended = await holdOpen(gold, 3, share)
+        label(dir, `Held ${share}`)
+        const { ended } = await holdOpen(gold, 6, share)
         const result = await cli(dir, "", "accept", "shapes/button", "--by", "after")
         await ended
         return { share, dir, gold, result }
@@ -69,22 +69,29 @@ describe.runIf(windows)("a gold file another program holds open", () => {
   }, 60_000)
 
   it("fails the unit loudly past the window, naming the file, and leaves the gold as it was", async () => {
-    const { dir, gold } = accepted()
-    label(dir, "Held past the window")
-    const before = readFileSync(gold, "utf8")
-    const ended = await holdOpen(gold, 30, "None")
-    const plain = await cli(dir, "", "accept", "shapes/button", "--by", "blocked")
-    const json = await cli(dir, "", "accept", "shapes/button", "--by", "blocked", "--json")
-    await ended
-    expect(plain.code, `${plain.out} ${plain.err}`).toBe(1)
-    expect(plain.out).not.toMatch(/^accepted/m)
-    expect(plain.out).toContain("another program has skiair/shapes/button.gold.json open")
-    expect(plain.out).toContain("run the command again")
-    expect(plain.out).not.toContain("fix the gold file")
-    expect(stack(plain.err) || stack(json.err)).toBe(false)
-    expect((JSON.parse(json.out) as { accepted: unknown[] }).accepted).toEqual([])
-    expect(readFileSync(gold, "utf8")).toBe(before)
-    expect(leftBehind(dir)).toEqual([])
+    const tries = await Promise.all(
+      ["Read", "None"].map(async (share) => {
+        const { dir, gold } = accepted()
+        label(dir, `Held ${share}`)
+        const before = readFileSync(gold, "utf8")
+        const { ended } = await holdOpen(gold, 30, share)
+        const plain = await cli(dir, "", "accept", "shapes/button", "--by", "blocked")
+        const json = await cli(dir, "", "accept", "shapes/button", "--by", "blocked", "--json")
+        await ended
+        return { share, dir, before, after: readFileSync(gold, "utf8"), plain, json }
+      }),
+    )
+    for (const { share, dir, before, after, plain, json } of tries) {
+      expect(plain.code, `${share}: ${plain.out} ${plain.err}`).toBe(1)
+      expect(plain.out, share).not.toMatch(/^accepted/m)
+      expect(plain.out, share).toContain("another program has skiair/shapes/button.gold.json open")
+      expect(plain.out, share).toContain("run the command again")
+      expect(plain.out, share).not.toContain("fix the gold file")
+      expect(stack(plain.err) || stack(json.err), share).toBe(false)
+      expect((JSON.parse(json.out) as { accepted: unknown[] }).accepted, share).toEqual([])
+      expect(after, share).toBe(before)
+      expect(leftBehind(dir), share).toEqual([])
+    }
   }, 120_000)
 })
 
