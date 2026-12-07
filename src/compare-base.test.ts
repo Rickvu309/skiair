@@ -1,6 +1,7 @@
 import { mkdirSync, symlinkSync, writeFileSync, cpSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { git, node, project } from "./fixture.ts"
 
@@ -10,7 +11,7 @@ const judges = `const judge = (id, vendor) => ({ id, vendor, run: async () => ({
   compare: async (batch) => Object.fromEntries(batch.pairs.map((pair) => [pair.pair, { pick: "left", evidence: id + " looked at " + pair.pair + " with care" }])) })
 const judges = [judge("a", "v1"), judge("b", "v2")]`
 
-const paint = `import { encodePng } from ${JSON.stringify(png)}
+const paint = `import { encodePng } from ${JSON.stringify(pathToFileURL(png).href)}
 const png = (c) => { const rgba = new Uint8Array(4 * 4 * 4); for (let i = 0; i < 16; i++) rgba.set([...c, 255], i * 4); return encodePng({ width: 4, height: 4, rgba }) }`
 
 type Row = { unit: string; look: string; verdict: string; note?: string }

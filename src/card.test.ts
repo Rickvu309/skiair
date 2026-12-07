@@ -1,11 +1,12 @@
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { project, run } from "./fixture.ts"
 
 const png = path.join(import.meta.dirname, "png.ts")
 
 const config = `import { readFileSync } from "node:fs"
-import { encodePng } from ${JSON.stringify(png)}
+import { encodePng } from ${JSON.stringify(pathToFileURL(png).href)}
 const image = async () => { const rgba = new Uint8Array(64); for (let i = 0; i < 16; i++) rgba.set([200, 20, 20, 255], i * 4); return encodePng({ width: 4, height: 4, rgba }) }
 const judge = (id, vendor, loop) => ({ id, vendor, loop, run: async (batch) => {
   const out = {}

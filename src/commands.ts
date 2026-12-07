@@ -7,7 +7,7 @@ import { changes } from "./diff.ts"
 import type { Crew } from "./crew.ts"
 import type { Want } from "./draw.ts"
 import { defaultGold, goldEntries, goldFiles, goldMarker, strayGold } from "./gold.ts"
-import { drawUnits, type Only, type Result, type Sheet, type Status } from "./run.ts"
+import { checkedLooks, drawUnits, type Only, type Result, type Sheet, type Status } from "./run.ts"
 import { changedScope, selectUnits, type Scope } from "./select.ts"
 import { parseCard } from "./card.ts"
 import { cardDigest } from "./stages.ts"
@@ -111,13 +111,15 @@ export const list = async (context: Context): Promise<number> => {
   const units = await allUnits(context.project)
   const failed: { unit: Unit; error: string }[] = []
   const rows = units.flatMap((unit) => {
+    let looks: readonly Look[]
     try {
-      const looks = adapter.looks(unit)
-      return [{ unit, drawings: looks.length, looks: unique(looks.map((look) => look.id)), cases: unique(looks.map((look) => look.case)) }]
+      looks = adapter.looks(unit)
     } catch (error) {
       failed.push({ unit, error: `looks() failed: ${error instanceof Error ? error.message : String(error)}` })
       return []
     }
+    checkedLooks(unit, looks)
+    return [{ unit, drawings: looks.length, looks: unique(looks.map((look) => look.id)), cases: unique(looks.map((look) => look.case)) }]
   })
   emit(
     context,

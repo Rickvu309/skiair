@@ -2,9 +2,10 @@ import { fork, type ChildProcess } from "node:child_process"
 import { existsSync, mkdtempSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import type { BaseDrawn, BaseJob, BaseReply, BaseWanted } from "./base-draw.ts"
+import type { BaseDrawn, BaseJob, BaseLoad, BaseReply, BaseWanted } from "./base-draw.ts"
 import { cachedImage, keepImage } from "./cache.ts"
 import { childArgv } from "./crew.ts"
+import { defaultSeconds } from "./draw.ts"
 import { SetupError, type Project } from "./config.ts"
 import type { Digest } from "./digest.ts"
 import { goldEntries, goldFile, goldOf, type Gold } from "./gold.ts"
@@ -70,9 +71,20 @@ export const startBase = (project: Project, here: string, sha: string): BaseDraw
     return { draw: async () => cannot(error), close: async () => undefined }
   }
   let reply: BaseReply | undefined
-  child.on("message", (message: BaseReply) => void (reply = message))
+  const seconds = project.config.timeoutSeconds ?? defaultSeconds
+  let loading: NodeJS.Timeout | undefined
+  child.on("message", (message: BaseReply | BaseLoad) => {
+    if ("loading" in message) {
+      loading = setTimeout(() => {
+        reply ??= { failed: `${path.relative(project.root, project.file)} did not finish loading at the base within timeoutSeconds, ${String(seconds)} s` }
+        child.kill("SIGKILL")
+      }, seconds * 1000)
+    } else if ("loaded" in message) clearTimeout(loading)
+    else reply = message
+  })
   child.on("error", (error) => void (reply ??= { failed: error.message }))
   const exited = new Promise<void>((resolve) => child.on("exit", (code, signal) => {
+    clearTimeout(loading)
     reply ??= { failed: `the base draw stopped (${signal ?? `exit code ${String(code)}`}) before it answered` }
     resolve()
   }))

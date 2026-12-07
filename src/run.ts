@@ -71,6 +71,18 @@ const resultOf = (task: Task, drawn: Drawn): Result => {
 const matches = (look: Look, only: Only | undefined): boolean =>
   (only?.look === undefined || look.id === only.look) && (only?.case === undefined || look.case === only.case)
 
+export const checkedLooks = (unit: Unit, looks: readonly Look[]): readonly Look[] => {
+  for (const look of looks) {
+    if (typeof look?.id !== "string" || look.id === "") {
+      throw new SetupError(`looks() of unit ${unit.id} gives a look whose id is ${JSON.stringify(look?.id) ?? "missing"}; a look's id is text that is not empty`)
+    }
+    if (look.case !== undefined && typeof look.case !== "string") {
+      throw new SetupError(`looks() of unit ${unit.id} gives look ${look.id} the case ${JSON.stringify(look.case) ?? String(look.case)}; a case is text, or left out`)
+    }
+  }
+  return looks
+}
+
 const sameLook = (a: Look, b: Look): boolean => a.id === b.id && a.case === b.case
 
 const unmatched = (only: Only, units: readonly Unit[], looks: readonly Look[]): string => {
@@ -99,6 +111,7 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
       sheets.push({ unit, file, gold: undefined, looks: [], failed: `looks() failed: ${message(error)}` })
       continue
     }
+    checkedLooks(unit, all)
     try {
       const gold = readGold(file, unit.id, project.root)
       const looks = all.filter((look) => matches(look, options.only) && (options.pick?.(unit, look) ?? true))
