@@ -38,7 +38,7 @@ describe("the gold lock", () => {
     const script = path.join(dir, "contender.mjs")
     writeFileSync(script, contender)
     const file = path.join(dir, "u.gold.json")
-    const dead = spawnSync("true").pid
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
     const shared = new SharedArrayBuffer(16)
     const state = new Int32Array(shared)
     const contenders = 6
@@ -67,7 +67,7 @@ parentPort.postMessage("waiting")
 lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => parentPort.postMessage(Date.now()))
 `,
     )
-    const dead = spawnSync("true").pid
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
     writeFileSync(path.join(dir, "u.gold.json.lock"), `elsewhere.example ${String(dead)} 7f3c`)
     const worker = new Worker(script)
     const messages: unknown[] = []
@@ -75,7 +75,7 @@ lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => parentPort.post
     while (messages.length === 0) await new Promise((done) => setTimeout(done, 5))
     await new Promise((done) => setTimeout(done, 300))
     const removed = Date.now()
-    rmSync(path.join(dir, "u.gold.json.lock"))
+    rmSync(path.join(dir, "u.gold.json.lock"), { maxRetries: 50, retryDelay: 10 })
     expect(await got).toBeGreaterThanOrEqual(removed)
     await worker.terminate()
   })
@@ -127,7 +127,7 @@ describe("a lock whose holder skiair cannot see", () => {
     expect(got.entered, waited.stdout + waited.stderr).toBeGreaterThanOrEqual(Number(readFileSync(`${file}.done`, "utf8")))
   })
 
-  it("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
+  it.skipIf(process.platform === "win32")("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
     const file = path.join(dir, "u.gold.json")
     writeFileSync(path.join(dir, "holder.mjs"), holder(file, 1500, "darwin"))

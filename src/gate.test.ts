@@ -12,7 +12,7 @@ import { adapter as example } from "./adapter.ts"
 
 const here = import.meta.dirname
 const verdicts = () => (existsSync(path.join(here, "verdicts.json")) ? JSON.parse(readFileSync(path.join(here, "verdicts.json"), "utf8")) : {})
-const measured = () => (existsSync(path.join(here, "measures.mjs")) ? import(path.join(here, "measures.mjs")) : undefined)
+const measured = () => (existsSync(path.join(here, "measures.mjs")) ? import(new URL("measures.mjs", import.meta.url)) : undefined)
 
 const adapter = {
   ...example,
@@ -502,7 +502,7 @@ describe("the limits", () => {
     expect(code).toBe(0)
     const shown = prompts.filter((prompt, index) => prompts.indexOf(prompt) === index)
     expect(shown).toHaveLength(4)
-    expect(shown[0]).toMatch(/^1 of 4 {2}shapes\/button {2}.*\.skiair\/sample\/1\.png\n {2}job: /)
+    expect(shown[0]).toMatch(/^1 of 4 {2}shapes\/button {2}.*\.skiair[\\/]sample[\\/]1\.png\n {2}job: /)
     for (const prompt of prompts) expect(prompt).not.toMatch(/cheap|gate|sees/)
     expect(out[0]).toBe("Ana Le answered 4 of 4 (seed 7):")
     const main = shown.filter((prompt) => prompt.includes("main action")).length

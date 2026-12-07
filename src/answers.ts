@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
-import path from "node:path"
 import { SetupError } from "./config.ts"
+import { readText, shownPath } from "./files.ts"
 import { besideGold, updateBeside } from "./gold.ts"
 import type { Digest } from "./digest.ts"
 import type { Answer } from "./types.ts"
@@ -54,7 +53,7 @@ const problemOf = (parsed: unknown, unit: string): string | undefined => {
 
 const bookIn = (file: string, text: string | undefined, unit: string, root: string): Book => {
   if (text === undefined) return { unit, round: 0, answers: {} }
-  const shown = path.relative(root, file) || file
+  const shown = shownPath(root, file) || file
   const fix = `restore it with \`git checkout -- ${shown}\`, or fix it`
   let parsed: unknown
   try {
@@ -72,8 +71,6 @@ const bookIn = (file: string, text: string | undefined, unit: string, root: stri
   const book = parsed as Book
   return { unit, round: book.round, answers: book.answers }
 }
-
-const readText = (file: string): string | undefined => (existsSync(file) ? readFileSync(file, "utf8") : undefined)
 
 export const readBook = (goldFile: string, unit: string, root: string): Book => {
   const file = answersFile(goldFile)

@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { project, run } from "./fixture.ts"
 
-const png = JSON.stringify(path.join(import.meta.dirname, "png.ts"))
+const png = JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "png.ts")).href)
 
 const config = `import { appendFileSync, readFileSync } from "node:fs"
 import { encodePng } from ${png}

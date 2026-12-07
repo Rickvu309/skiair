@@ -1,6 +1,6 @@
-import path from "node:path"
 import { answersFile, readBook, updateBook, type Book } from "./answers.ts"
 import { SetupError } from "./config.ts"
+import { shownPath } from "./files.ts"
 import { readGold } from "./gold.ts"
 
 export const roundBudget = 3
@@ -9,8 +9,8 @@ const goldRound = (goldFile: string, unit: string, root: string): number => read
 
 const checked = (book: Book, goldFile: string, root: string, since: number): Book => {
   if (book.round >= since) return book
-  const answers = path.relative(root, answersFile(goldFile))
-  const gold = path.relative(root, goldFile)
+  const answers = shownPath(root, answersFile(goldFile))
+  const gold = shownPath(root, goldFile)
   throw new SetupError(
     `${answers} counts ${String(book.round)} judge rounds, but ${gold} was accepted after round ${String(since)}, so the answers were deleted or edited; restore them with \`git checkout -- ${answers}\`, or delete ${gold} to judge the unit from the start`,
   )

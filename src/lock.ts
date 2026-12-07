@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs"
+import { closeSync, constants, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from "node:fs"
 import { hostname } from "node:os"
 import path from "node:path"
 import { create } from "./files.ts"
@@ -121,10 +121,87 @@ const takeLock = (lock: string, me: string): true | Exclude<State, "gone"> => {
   }
 }
 
+const exclusive = constants.O_RDWR | constants.O_CREAT | ((constants as { UV_FS_O_EXLOCK?: number }).UV_FS_O_EXLOCK ?? 0x10000000)
+
+const handles = new Map<string, number>()
+
+let alone = false
+
+const proveAlone = (lock: string): void => {
+  if (alone) return
+  try {
+    closeSync(openSync(lock, "r"))
+  } catch (error) {
+    if (codeOf(error) !== "EBUSY") throw error
+    alone = true
+    return
+  }
+  throw new LockError(`${lock} could be opened a second time while skiair held it with no sharing, so this drive cannot hold a gold lock; keep the project on a local NTFS or ReFS drive`)
+}
+
+const takeHandle = (lock: string): true | Exclude<State, "gone"> => {
+  let handle: number
+  try {
+    handle = openSync(lock, exclusive)
+  } catch (error) {
+    if (["EBUSY", "EPERM", "EACCES"].includes(codeOf(error) ?? "")) return "alive"
+    throw error
+  }
+  let text: string
+  try {
+    text = readFileSync(handle, "utf8")
+  } catch {
+    text = ""
+  }
+  if (olderFormat.test(text) || (parsed(text)?.platform ?? "win32") !== "win32") {
+    closeSync(handle)
+    return "unknown"
+  }
+  try {
+    proveAlone(lock)
+  } catch (error) {
+    closeSync(handle)
+    throw error
+  }
+  handles.set(lock, handle)
+  return true
+}
+
+const dropHandle = (lock: string): void => {
+  const handle = handles.get(lock)
+  if (handle === undefined) return
+  handles.delete(lock)
+  closeSync(handle)
+  try {
+    unlinkSync(lock)
+  } catch {
+    return
+  }
+}
+
+const windows = process.platform === "win32"
+
+const take = (lock: string, me: string): true | Exclude<State, "gone"> => (windows ? takeHandle(lock) : takeLock(lock, me))
+
+const drop = (lock: string, me: string): void => {
+  if (windows) dropHandle(lock)
+  else if (readLock(lock) === me) rmSync(lock, { force: true })
+}
+
 const holding = (): string => JSON.stringify({ ...selfOf(), holding: randomUUID() })
 
+const readable = (lock: string): string | undefined => {
+  try {
+    return readLock(lock) ?? ""
+  } catch (error) {
+    if (windows) return undefined
+    throw error
+  }
+}
+
 const heldBy = (lock: string): string => {
-  const text = readLock(lock) ?? ""
+  const text = readable(lock)
+  if (text === undefined) return "another running process"
   const holder = parsed(text)
   if (holder !== undefined) return `skiair on ${holder.host}, pid ${String(holder.pid)},`
   const [host, pid] = olderFormat.test(text) ? (text.split(" ").length === 3 ? text.split(" ") : ["this host", text.split(" ")[0]]) : []
@@ -140,7 +217,7 @@ export const lockGold = <T>(file: string, work: () => T): T => {
   const me = holding()
   mkdirSync(path.dirname(file), { recursive: true })
   const since = Date.now()
-  while (takeLock(lock, me) !== true) {
+  while (take(lock, me) !== true) {
     if (Date.now() - since > lockSeconds * 1000) {
       throw new LockError(
         `${lock} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${lock} and run the command again`,
@@ -151,7 +228,7 @@ export const lockGold = <T>(file: string, work: () => T): T => {
   try {
     return work()
   } finally {
-    if (readLock(lock) === me) rmSync(lock, { force: true })
+    drop(lock, me)
   }
 }
 
@@ -160,7 +237,7 @@ const judgeLock = (gold: string): string => `${gold}.judging.lock`
 const takeWaiting = async (lock: string, me: string): Promise<void> => {
   let unknownSince: number | undefined
   for (;;) {
-    const state = takeLock(lock, me)
+    const state = take(lock, me)
     if (state === true) return
     unknownSince = state === "unknown" ? (unknownSince ?? Date.now()) : undefined
     if (unknownSince !== undefined && Date.now() - unknownSince > lockSeconds * 1000) {
@@ -184,6 +261,6 @@ export const whileJudging = async <T>(golds: readonly string[], work: () => Prom
     }
     return await work()
   } finally {
-    for (const lock of taken) if (readLock(lock) === me) rmSync(lock, { force: true })
+    for (const lock of taken) drop(lock, me)
   }
 }

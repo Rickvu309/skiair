@@ -1,4 +1,4 @@
-import path from "node:path"
+import { shownPath } from "./files.ts"
 import { updateBook, type Book } from "./answers.ts"
 import { ruleKey } from "./shown.ts"
 import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
@@ -198,7 +198,7 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
     try {
       if (acceptGold(plan.file, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
       accepted.push(...plan.cheap.all.filter((result) => result.status !== "same"))
-      if (override !== undefined) recorded.push(path.relative(root, plan.file))
+      if (override !== undefined) recorded.push(shownPath(root, plan.file))
       const kept = readGold(plan.file, plan.unit.id, root)
       if (card !== undefined && kept !== undefined) pruneAnswers(context, plan, new Set([...Object.values(kept.looks), ...Object.values(kept.cases ?? {}).flatMap((looks) => Object.values(looks))].map((look) => look.data)))
     } catch (error) {
@@ -226,7 +226,7 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
       accepted: order(accepted).map(plain),
       failed: order(failed).map(plain),
       files,
-      ...(kept.length === 0 ? {} : { kept: kept.map((stray) => path.relative(root, stray.file)) }),
+      ...(kept.length === 0 ? {} : { kept: kept.map((stray) => shownPath(root, stray.file)) }),
     },
     () => [
       ...columns(shown.map((reason) => [verb, reason.unit, reason.reason, [reason.look ?? "", reason.case ?? ""].filter((part) => part !== "").join(" "), reason.detail])),

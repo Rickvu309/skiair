@@ -32,8 +32,9 @@ const keep = (file: string, content: () => string | Uint8Array, warn: Warn | und
     renameSync(temp, file)
     return true
   } catch (error) {
+    discard(temp)
+    if (existsSync(file)) return false
     warn?.(`could not write the cache in ${path.dirname(file)}: ${reason(error)}; answers are not affected`)
-    rmSync(temp, { force: true })
     return false
   }
 }

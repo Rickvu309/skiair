@@ -1,5 +1,6 @@
 import { rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { shownPath } from "./files.ts"
 import { baseSide, likelyDrawn, lookKey, resolveBase, goldsAt, startBase } from "./base.ts"
 import { defaultMaxImages } from "./batch.ts"
 import { cachedImage } from "./cache.ts"
@@ -333,7 +334,7 @@ export const compareUnits = async (context: Context, options: CompareOptions): P
       ...(brokenRows.length === 0 ? [] : [`fix the draw of ${quoted([...new Set(brokenRows.map((row) => row.unit))])}, then run compare again; a look that cannot be drawn is never compared`]),
       ...(errors.length === brokenRows.length
         ? []
-        : [`the base at ${options.base} could not be drawn, so nothing was compared there; the base must load ${path.relative(project.root, project.file)} and draw from a plain checkout of that commit`]),
+        : [`the base at ${options.base} could not be drawn, so nothing was compared there; the base must load ${shownPath(project.root, project.file)} and draw from a plain checkout of that commit`]),
       ...(worse.length === 0 ? [] : [`the new version is worse; see it with: skiair show ${worse[0]?.unit ?? ""} --look ${worse[0]?.look ?? ""} --out <dir>`]),
       ...(undecided.length === 0 ? [] : [`no decision for ${String(undecided.length)} looks; add a judge or run it again: skiair compare ${quoted([...new Set(undecided.map((row) => row.unit))])}`]),
     ],

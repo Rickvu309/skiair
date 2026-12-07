@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- skiair runs on Windows, with the promises it keeps on Linux and macOS: many agents accepting at once lose no accepted look and no stored answer, and no command gives a wrong "same". On Windows a gold lock is held by keeping its file open with no sharing, so Windows itself frees the lock of a process that ended, however it ended, and never lets a second process hold it. See the README's platform note for what differs.
+- Stored files are unchanged: gold and answers files are written as before, with `\n` line endings, and a gold or answers file checked out with `\r\n` line endings reads as the same and is not rewritten.
+- Paths inside the project are printed with `/` on every system, as git prints them.
+- A unit id that holds `\` is a setup error, since it names one gold file on Windows and another on Linux and macOS.
+
 ## 0.2.0
 
 - skiair supports Linux and macOS. On Windows every command prints one line saying skiair does not support Windows yet, and exits 2 (one JSON document under `--json`); installing still works.

@@ -1,11 +1,12 @@
 import { fork, type ChildProcess } from "node:child_process"
-import { existsSync, mkdtempSync, realpathSync } from "node:fs"
+import { existsSync, mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { BaseDrawn, BaseJob, BaseLoad, BaseReply, BaseWanted } from "./base-draw.ts"
 import { cachedImage, keepImage } from "./cache.ts"
 import { childArgv } from "./crew.ts"
 import { defaultSeconds } from "./draw.ts"
+import { realPath, shownPath } from "./files.ts"
 import { SetupError, type Project } from "./config.ts"
 import type { Digest } from "./digest.ts"
 import { goldEntries, goldFile, goldOf, type Gold } from "./gold.ts"
@@ -53,7 +54,7 @@ export type BaseDraw = {
   readonly close: () => Promise<void>
 }
 
-const real = (file: string): string => path.join(realpathSync(path.dirname(file)), path.basename(file))
+const real = (file: string): string => path.join(realPath(path.dirname(file)), path.basename(file))
 
 export const startBase = (project: Project, here: string, sha: string): BaseDraw => {
   const at = sha.slice(0, 12)
@@ -65,8 +66,8 @@ export const startBase = (project: Project, here: string, sha: string): BaseDraw
     top = git(project.root, ["rev-parse", "--show-toplevel"])
     for (const leftover of leftoverScratches(top)) removeScratch(top, leftover)
     dir = mkdtempSync(path.join(tmpdir(), `skiair-base-${host}-${String(process.pid)}-`))
-    const job: BaseJob = { top: realpathSync(top), dir, sha, file: real(project.file), root: realpathSync(project.root), here }
-    child = fork(childUrl, [JSON.stringify(job)], { cwd: dir, execArgv, serialization: "advanced", stdio: ["ignore", "inherit", "inherit", "ipc"] })
+    const job: BaseJob = { top: realPath(top), dir, sha, file: real(project.file), root: realPath(project.root), here }
+    child = fork(childUrl, [JSON.stringify(job)], { cwd: dir, execArgv, serialization: "advanced", stdio: ["ignore", "inherit", "inherit", "ipc"], detached: process.platform === "win32" })
   } catch (error) {
     return { draw: async () => cannot(error), close: async () => undefined }
   }
@@ -76,7 +77,7 @@ export const startBase = (project: Project, here: string, sha: string): BaseDraw
   child.on("message", (message: BaseReply | BaseLoad) => {
     if ("loading" in message) {
       loading = setTimeout(() => {
-        reply ??= { failed: `${path.relative(project.root, project.file)} did not finish loading at the base within timeoutSeconds, ${String(seconds)} s` }
+        reply ??= { failed: `${shownPath(project.root, project.file)} did not finish loading at the base within timeoutSeconds, ${String(seconds)} s` }
         child.kill("SIGKILL")
       }, seconds * 1000)
     } else if ("loaded" in message) clearTimeout(loading)

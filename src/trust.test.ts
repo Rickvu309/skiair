@@ -320,14 +320,15 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "x" 
     expect(wrong.out).toContain("the gold drawing is not in")
     expect(wrong.err).toContain(`warning: the cached drawing sha256:${gold.slice(0, 12)} does not match its digest`)
     rmSync(path.join(dir, ".skiair"), { recursive: true })
-    mkdirSync(path.join(dir, ".skiair", "cache"), { recursive: true })
-    chmodSync(path.join(dir, ".skiair", "cache"), 0o555)
+    mkdirSync(path.join(dir, ".skiair", process.platform === "win32" ? "" : "cache"), { recursive: true })
+    if (process.platform === "win32") writeFileSync(path.join(dir, ".skiair", "cache"), "a file where the cache folder goes, since Windows has no read-only folders")
+    else chmodSync(path.join(dir, ".skiair", "cache"), 0o555)
     try {
       const readOnly = await run(dir, "check")
       expect(readOnly.out).toContain("changed  u  x")
       expect(readOnly.err).toContain("warning: could not write the cache")
     } finally {
-      chmodSync(path.join(dir, ".skiair", "cache"), 0o755)
+      if (process.platform !== "win32") chmodSync(path.join(dir, ".skiair", "cache"), 0o755)
     }
   })
 

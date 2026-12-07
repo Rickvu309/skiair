@@ -1,6 +1,6 @@
 {
   "name": "skiair",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A picture of any unit in seconds, for the agent that builds it: same, good, better. After Skia Gold.",
   "keywords": [
     "skia gold",
@@ -46,7 +46,7 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p examples/tsconfig.json",
-    "test": "vitest run src",
+    "test": "vitest run src --testTimeout 30000",
     "prepack": "rm -rf dist && tsc -p tsconfig.release.json"
   },
   "devDependencies": {

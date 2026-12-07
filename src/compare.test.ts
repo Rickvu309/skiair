@@ -265,28 +265,32 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     const start = () =>
       spawn(process.execPath, ["--input-type=module", "-e", `import { runCli } from ${JSON.stringify(entry)}\nprocess.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () => {} })`, "compare", button], { cwd: dir, stdio: "ignore" })
     const scratches = (): string[] => git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-"))
-    const waitFor = async (check: () => boolean): Promise<void> => {
-      while (!check()) await new Promise((done) => setTimeout(done, 50))
+    const waitFor = async (check: () => boolean, stage: string): Promise<void> => {
+      const until = Date.now() + 30_000
+      while (!check()) {
+        if (Date.now() > until) throw new Error(`still waiting after 30 s: ${stage}; worktrees:\n${git(dir, "worktree", "list")}`)
+        await new Promise((done) => setTimeout(done, 50))
+      }
     }
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       const child = start()
-      await waitFor(() => scratches().length === 1)
+      await waitFor(() => scratches().length === 1, `a scratch checkout before ${signal}`)
       const left = scratches()[0]?.split(/\s+/)[0] ?? ""
       const ended = new Promise((done) => child.on("exit", done))
       child.kill(signal)
       await ended
-      await waitFor(() => scratches().length === 0 && !existsSync(left))
+      await waitFor(() => scratches().length === 0 && !existsSync(left), `no scratch checkout after ${signal}`)
     }
     const gone = spawnSync(process.execPath, ["-e", ""]).pid
     const leftover = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-left`)
     git(dir, "worktree", "add", "--detach", "--quiet", leftover, "HEAD")
     const next = start()
-    await waitFor(() => !existsSync(leftover))
+    await waitFor(() => !existsSync(leftover), "the leftover checkout removed on the next start")
     next.kill("SIGTERM")
     await new Promise((done) => next.on("exit", done))
-    await waitFor(() => scratches().length === 0)
+    await waitFor(() => scratches().length === 0, "no scratch checkout after the next start ended")
     expect(tmpdir()).not.toBe("")
-  })
+  }, 180_000)
 })
 
 describe("votes and plants", () => {

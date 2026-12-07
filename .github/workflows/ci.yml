@@ -4,12 +4,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      rounds:
+        description: Rounds of the Windows race against a lock whose holder was killed; 0 skips the race and the speed runs
+        default: "500"
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -20,3 +24,31 @@ jobs:
       - run: npx tsc -b
       - run: npm test
       - run: npm pack --dry-run
+  race:
+    if: github.event_name == 'workflow_dispatch' && inputs.rounds != '0'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx vitest run src/race.test.ts -t "killed while holding"
+        env:
+          SKIAIR_RACE_ROUNDS: ${{ inputs.rounds }}
+  speed:
+    if: github.event_name == 'workflow_dispatch' && inputs.rounds != '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: node .github/speed.mjs 5
