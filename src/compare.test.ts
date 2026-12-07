@@ -15,7 +15,7 @@ const png = path.join(import.meta.dirname, "png.ts")
 const config = (names: readonly string[], extra = ""): string => `import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { decodePng, encodePng } from ${JSON.stringify(png)}
+import { decodePng, encodePng } from ${JSON.stringify(pathToFileURL(png).href)}
 import { adapter } from "./adapter.ts"
 
 const here = import.meta.dirname
@@ -198,6 +198,29 @@ describe("compare", { timeout: 30_000 }, () => {
     expect(result.out).toContain("this old adapter needs a package that is gone")
     expect(result.out).not.toContain(" new ")
   })
+
+  it("fails in time, naming the base, when the base's config never finishes loading, and removes its scratch checkout", async () => {
+    const today = config(["honest", "fair"]).replace("export default {\n  adapter,", "export default {\n  timeoutSeconds: 1,\n  adapter,")
+    for (const never of ["await new Promise(() => {})\n", "for (;;) {}\n"]) {
+      const dir = project({ "skiair.config.ts": today, ".gitignore": ".skiair\n" }, exampleDir)
+      await run(dir, "accept", button)
+      writeFileSync(path.join(dir, "skiair.config.ts"), never + today)
+      git(dir, "add", "-A")
+      git(dir, "commit", "-qm", "base")
+      writeFileSync(path.join(dir, "skiair.config.ts"), today)
+      rmSync(path.join(dir, ".skiair"), { recursive: true })
+      const unit = path.join(dir, "units", "button.json")
+      writeFileSync(unit, readFileSync(unit, "utf8").replace('"text": "#ffffff"', '"text": "#3b6cf0"'))
+      const started = Date.now()
+      const result = await run(dir, "compare", button, "--seed", "1", "--json")
+      expect(Date.now() - started, never).toBeLessThan(15_000)
+      expect(result.code, never).toBe(1)
+      const json = JSON.parse(result.out) as { base: { problems: string[] }; looks: { verdict: string }[] }
+      expect(json.base.problems.join("\n"), never).toContain("skiair.config.ts did not finish loading at the base within timeoutSeconds, 1 s")
+      expect(json.looks.map((look) => look.verdict), never).not.toContain("new")
+      expect(git(dir, "worktree", "list"), never).not.toContain("skiair-base-")
+    }
+  }, 60_000)
 
   it("draws the base commit's own workspace package, not today's linked one", async () => {
     const dir = project({

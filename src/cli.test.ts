@@ -1,5 +1,7 @@
+import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { exampleDir, git, project, run } from "./fixture.ts"
 
@@ -131,5 +133,24 @@ describe("the shapes example, end to end", () => {
     expect(await run(dir, "accept")).toMatchObject({ code: 2, err: expect.stringContaining("run `skiair check`") as unknown })
     expect((await run(dir, "frobnicate")).code).toBe(2)
     expect((await run(dir, "check", "--bogus")).code).toBe(2)
+  })
+})
+
+describe("on Windows", () => {
+  it("refuses every command in one line, exit 2, and in one JSON document under --json", () => {
+    const dir = project({}, exampleDir)
+    const entry = pathToFileURL(path.join(import.meta.dirname, "index.ts")).href
+    const script = `Object.defineProperty(process, "platform", { value: "win32" })
+const { runCli } = await import(${JSON.stringify(entry)})
+process.exitCode = await runCli(process.argv.slice(1), { out: (line) => console.log(line), err: (line) => console.error(line) })`
+    const refusal = "skiair does not support Windows yet; run it on Linux or macOS"
+    for (const args of [["check"], ["list"], ["accept", "--all"], ["--help"], []]) {
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "--", ...args], { cwd: dir, encoding: "utf8" })
+      expect({ code: result.status, out: result.stdout, err: result.stderr }, args.join(" ")).toEqual({ code: 2, out: "", err: `${refusal}\n` })
+    }
+    const json = spawnSync(process.execPath, ["--input-type=module", "-e", script, "check", "--json"], { cwd: dir, encoding: "utf8" })
+    expect(json.status).toBe(2)
+    expect(JSON.parse(json.stdout)).toEqual({ error: refusal })
+    expect(readdirSync(dir)).not.toContain("skiair")
   })
 })

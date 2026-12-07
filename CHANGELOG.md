@@ -2,6 +2,9 @@
 
 ## 0.2.0
 
+- skiair supports Linux and macOS. On Windows every command prints one line saying skiair does not support Windows yet, and exits 2 (one JSON document under `--json`); installing still works.
+- compare limits loading the base commit's config and adapter to `timeoutSeconds`: a base that never finishes loading is an error for the base side, exit 1, and its scratch checkout is removed.
+- A look whose `id` is not text, or whose `case` is not text, is a setup error naming the unit and the look, exit 2, instead of a crash.
 - compare draws the base in a child process whose current folder is the scratch checkout, so no other command in the same process sees that folder; it leaves the environment and signal handlers alone, and the child removes the checkout however compare ends. A project named through a symlink draws the base commit's own config, and a config outside the repository is refused.
 - `null` in a card or the config means the same as leaving the field out. Any other malformed card or config field is a setup error that names the unit and the field, exit 2.
 - accept asks every judge every rule, held ones included, and every answer counts toward `minVendors`; a refused held rule is named `held` with only the accept judges' answers. A config that can never pass, such as judges from fewer vendors than `minVendors` or only loop judges, is a setup error at eval and accept before any judge is called.

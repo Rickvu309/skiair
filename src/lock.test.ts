@@ -83,7 +83,9 @@ lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => parentPort.post
 
 const gold = JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "gold.ts")).href)
 
-const holder = (file: string, ms: number): string => `import fs from "node:fs"
+const as = (platform: string | undefined): string => (platform === undefined ? "" : `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} })\n`)
+
+const holder = (file: string, ms: number, platform?: string): string => `${as(platform)}import fs from "node:fs"
 import { syncBuiltinESMExports } from "node:module"
 const readlink = fs.readlinkSync
 fs.readlinkSync = (where, ...rest) => (String(where) === "/proc/self/ns/pid" ? "pid:[1]" : readlink(where, ...rest))
@@ -97,7 +99,7 @@ lockGold(${JSON.stringify(file)}, () => {
 })
 `
 
-const waiter = (file: string): string => `import { lockGold } from ${gold}
+const waiter = (file: string, platform?: string): string => `${as(platform)}const { lockGold } = await import(${gold})
 const started = Date.now()
 try {
   lockGold(${JSON.stringify(file)}, () => console.log(JSON.stringify({ entered: Date.now(), started })))
@@ -111,7 +113,7 @@ const until = async (done: () => boolean): Promise<void> => {
 }
 
 describe("a lock whose holder skiair cannot see", () => {
-  it("is never taken over while its holder lives in another pid namespace on a host of the same name", async () => {
+  it.runIf(process.platform === "linux")("is never taken over while its holder lives in another pid namespace on a host of the same name", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
     const file = path.join(dir, "u.gold.json")
     writeFileSync(path.join(dir, "holder.mjs"), holder(file, 1500))
@@ -123,6 +125,20 @@ describe("a lock whose holder skiair cannot see", () => {
     await ended
     const got = JSON.parse(waited.stdout.trim()) as { entered?: number }
     expect(got.entered, waited.stdout + waited.stderr).toBeGreaterThanOrEqual(Number(readFileSync(`${file}.done`, "utf8")))
+  })
+
+  it("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
+    const file = path.join(dir, "u.gold.json")
+    writeFileSync(path.join(dir, "holder.mjs"), holder(file, 1500, "darwin"))
+    writeFileSync(path.join(dir, "waiter.mjs"), waiter(file, "darwin"))
+    const held = spawn(process.execPath, [path.join(dir, "holder.mjs")], { stdio: "inherit" })
+    const ended = new Promise((resolve) => held.on("exit", resolve))
+    await until(() => existsSync(`${file}.held`))
+    const waited = spawnSync(process.execPath, [path.join(dir, "waiter.mjs")], { encoding: "utf8" })
+    await ended
+    const got = JSON.parse(waited.stdout.trim()) as { entered?: number }
+    expect(got.entered, waited.stdout + waited.stderr).toBeLessThan(Number(readFileSync(`${file}.done`, "utf8")))
   })
 
   it("takes over at once an empty or unreadable lock that no skiair is writing", () => {

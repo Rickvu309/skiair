@@ -234,7 +234,7 @@ process.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: (li
       expect(Object.values(goldOf(dir, "u").looks).map((look) => look.by)).toEqual(["agentA", "agentB"])
     }
     expect(readdirSync(path.join(dir, "skiair"))).toEqual(["u.gold.json"])
-  })
+  }, 20_000)
 
   it("refuses unit ids and gold paths that share a file or leave the root", async () => {
     const ids = project({
@@ -379,6 +379,16 @@ export default { adapter: { units: () => [{ id: "u" }, { id: "bad" }],
     expect(checked.code).toBe(1)
     expect(checked.out).toMatch(/error {2}u {2}a {2}unit u or its look cannot cross to a worker thread: .*could not be cloned/)
     expect(checked.out).toContain("new    v  a")
+  })
+
+  it("refuses a look whose case is not text in one line naming the unit and the look, exit 2", async () => {
+    const dir = project({
+      "skiair.config.mjs": `export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a", case: 3 }], draw: () => ({ data: 1 }) } }`,
+    })
+    for (const command of ["check", "accept", "draw"]) {
+      expect(await run(dir, command, "u"), command).toEqual({ code: 2, out: "", err: "looks() of unit u gives look a the case 3; a case is text, or left out" })
+    }
+    expect(JSON.parse((await run(dir, "accept", "u", "--json")).out)).toEqual({ error: "looks() of unit u gives look a the case 3; a case is text, or left out" })
   })
 
   it("writes one JSON document for a setup error, and one line outside a repository", async () => {

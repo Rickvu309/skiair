@@ -84,6 +84,7 @@ export const runCli = async (args: readonly string[], io: Io, options: CliOption
     io.err(`${problem}${help}`)
     return 2
   }
+  if (process.platform === "win32") return refuse("skiair does not support Windows yet; run it on Linux or macOS")
   let parsed: ReturnType<typeof parse>
   try {
     parsed = parse(args)

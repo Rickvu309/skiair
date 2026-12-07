@@ -46,7 +46,7 @@ const commit = (dir: string, what: string): void => {
   git(dir, "commit", "-qm", what)
 }
 
-const paint = `import { encodePng, decodePng } from ${JSON.stringify(png)}
+const paint = `import { encodePng, decodePng } from ${JSON.stringify(pathToFileURL(png).href)}
 import { readFileSync } from "node:fs"
 import path from "node:path"
 const png = (c) => { const rgba = new Uint8Array(4 * 4 * 4); for (let i = 0; i < 16; i++) rgba.set([...c, 255], i * 4); return encodePng({ width: 4, height: 4, rgba }) }

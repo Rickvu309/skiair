@@ -32,8 +32,14 @@ export type BaseReply =
   | { readonly problems: readonly string[] }
   | { readonly failed: string }
 
+export type BaseLoad = { readonly loading: true } | { readonly loaded: true }
+
 const send = process.send?.bind(process)
 if (send === undefined) throw new Error("skiair's base draw runs only as a child process of skiair compare")
+
+const tell = (message: BaseLoad): void => {
+  if (process.connected) send(message, () => undefined)
+}
 
 const job = JSON.parse(process.argv[2] ?? "{}") as BaseJob
 let removed = false
@@ -77,7 +83,10 @@ const prepare = async (): Promise<{ project: Project; crew: Crew } | BaseReply> 
   if (folder !== job.dir) process.chdir(folder)
   const place = { file, root: path.join(job.dir, path.relative(job.top, job.root)) }
   const crew = startCrew(place, 1)
-  return { project: await loadAt(place), crew }
+  tell({ loading: true })
+  const project = await loadAt(place)
+  tell({ loaded: true })
+  return { project, crew }
 }
 
 const prepared = prepare().catch(failed)
