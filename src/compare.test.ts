@@ -264,7 +264,13 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     const entry = pathToFileURL(path.join(import.meta.dirname, "index.ts")).href
     const start = () =>
       spawn(process.execPath, ["--input-type=module", "-e", `import { runCli } from ${JSON.stringify(entry)}\nprocess.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () => {} })`, "compare", button], { cwd: dir, stdio: "ignore" })
-    const scratches = (): string[] => git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-"))
+    const scratches = (): string[] | undefined => {
+      try {
+        return git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-"))
+      } catch {
+        return undefined
+      }
+    }
     const waitFor = async (check: () => boolean, stage: string): Promise<void> => {
       const until = Date.now() + 30_000
       while (!check()) {
@@ -274,12 +280,12 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     }
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       const child = start()
-      await waitFor(() => scratches().length === 1, `a scratch checkout before ${signal}`)
-      const left = scratches()[0]?.split(/\s+/)[0] ?? ""
+      await waitFor(() => scratches()?.length === 1, `a scratch checkout before ${signal}`)
+      const left = scratches()?.[0]?.split(/\s+/)[0] ?? ""
       const ended = new Promise((done) => child.on("exit", done))
       child.kill(signal)
       await ended
-      await waitFor(() => scratches().length === 0 && !existsSync(left), `no scratch checkout after ${signal}`)
+      await waitFor(() => scratches()?.length === 0 && !existsSync(left), `no scratch checkout after ${signal}`)
     }
     const gone = spawnSync(process.execPath, ["-e", ""]).pid
     const leftover = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-left`)
@@ -288,7 +294,7 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     await waitFor(() => !existsSync(leftover), "the leftover checkout removed on the next start")
     next.kill("SIGTERM")
     await new Promise((done) => next.on("exit", done))
-    await waitFor(() => scratches().length === 0, "no scratch checkout after the next start ended")
+    await waitFor(() => scratches()?.length === 0, "no scratch checkout after the next start ended")
     expect(tmpdir()).not.toBe("")
   }, 180_000)
 })
