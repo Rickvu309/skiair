@@ -1,0 +1,88 @@
+name: verify
+on:
+  pull_request:
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lock, rounds, port]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: git config --global core.longpaths true
+      - run: npm ci
+      - run: npm run build
+      - name: lock
+        if: matrix.part == 'lock'
+        run: npx vitest run verify/win.test.mjs --reporter verbose -t "lock:|rename over"
+      - name: rounds
+        if: matrix.part == 'rounds'
+        run: npx vitest run verify/win.test.mjs --reporter verbose -t "twenty concurrent"
+      - name: port
+        if: matrix.part == 'port'
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/win-gold" && npx vitest run verify/win.test.mjs --reporter verbose -t "gold across|paths with|scratch checkout|workspace package|refusals"
+        env:
+          VERIFY_WRITE_GOLD: ${{ runner.temp }}/win-gold
+          VERIFY_REFUSALS: '[["check shapes/nope",2,2],["accept",2,2],["frobnicate",2,2],["check --jobs x",2,2],["compare shapes/button --base no-such-ref",2,2]]'
+      - if: matrix.part == 'port'
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-gold
+          path: ${{ runner.temp }}/win-gold
+  foreign:
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-gold
+          path: ${{ runner.temp }}/win-gold
+      - run: npx vitest run verify/win.test.mjs --reporter verbose -t "reads gold written on the other system"
+        env:
+          VERIFY_FOREIGN_GOLD: ${{ runner.temp }}/win-gold
+  mutant:
+    strategy:
+      fail-fast: false
+      matrix:
+        mutant: [noop, noretry, noprove]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: node verify/mutate.mjs ${{ matrix.mutant }}
+      - run: npm run build
+      - name: builder lock tests
+        id: builder
+        continue-on-error: true
+        run: npx vitest run src/race.test.ts src/lock.test.ts src/cli.test.ts --reporter verbose
+      - name: my tests
+        id: mine
+        continue-on-error: true
+        shell: bash
+        run: |
+          case "${{ matrix.mutant }}" in
+            noop) t="mutual exclusion|killed at each point|on one unit" ;;
+            noretry) t="rename over" ;;
+            noprove) t="self-check" ;;
+          esac
+          npx vitest run verify/win.test.mjs --reporter verbose -t "$t"
+        env:
+          VERIFY_ROUNDS: "5"
+      - run: echo "MUTANT ${{ matrix.mutant }} builder=${{ steps.builder.outcome }} mine=${{ steps.mine.outcome }}"

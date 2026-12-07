@@ -1,0 +1,17 @@
+{
+  "skiair": "gold 1",
+  "unit": "shapes/button",
+  "card": "sha256:94bc2844602a77a5cc2be42dba851af4c338500faa0b111f7d2c06e495bf7393",
+  "looks": {
+    "dark": {
+      "data": "sha256:39c441e3b497a1beeb568e67756305ed602aff1d79fa25d48a7a657f69e4cee6",
+      "by": "linux",
+      "at": "2026-12-07"
+    },
+    "light": {
+      "data": "sha256:2449fc75d3e8344f1e52690ae6b72a48d27e9887fd947c27f01ebffbe4f5a384",
+      "by": "linux",
+      "at": "2026-12-07"
+    }
+  }
+}

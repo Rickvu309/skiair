@@ -1,0 +1,16 @@
+{
+  "skiair": "gold 1",
+  "unit": "shapes/badge",
+  "looks": {
+    "dark": {
+      "data": "sha256:12e7fd7b83ff5d361a0a70b0d7bd8de2fc3a403b29dda78cba56d5ef0bedad3e",
+      "by": "linux",
+      "at": "2026-12-07"
+    },
+    "light": {
+      "data": "sha256:9e268adb19b71665185d262ffe325772a7a7a07df7245d45e00bc2fc165e8dd6",
+      "by": "linux",
+      "at": "2026-12-07"
+    }
+  }
+}

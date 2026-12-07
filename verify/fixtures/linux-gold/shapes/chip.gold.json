@@ -1,0 +1,17 @@
+{
+  "skiair": "gold 1",
+  "unit": "shapes/chip",
+  "card": "sha256:2175b3c1615616037a0f2a0fa41d18104222d1bd262e3446ae681a6b359934c9",
+  "looks": {
+    "dark": {
+      "data": "sha256:615302f3b58a157f11a213a5851ec974e02b49a2647a868ab98261ddaf5c548d",
+      "by": "linux",
+      "at": "2026-12-07"
+    },
+    "light": {
+      "data": "sha256:822a1445742ed0693cde1c45f59d1b88452f3fc11fc0026a34a79be1d8214ebc",
+      "by": "linux",
+      "at": "2026-12-07"
+    }
+  }
+}
