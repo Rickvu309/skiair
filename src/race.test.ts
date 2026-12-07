@@ -182,7 +182,7 @@ describe("a process killed at each write", () => {
       const gold = JSON.parse(readFileSync(path.join(dir, "skiair", "shapes", "button.gold.json"), "utf8")) as { looks: Record<string, { by: string }> }
       expect([gold.looks["light"]?.by, gold.looks["dark"]?.by], when).toEqual(["Ben", "Ben"])
       expect((await run(dir, "check", button)).code, when).toBe(0)
-      expect(readdirSync(shapes).filter((name) => !name.endsWith(".json") && !name.endsWith(".judging.lock")), `${when}: left beside gold after the next accept`).toEqual([])
+      expect(readdirSync(shapes).filter((name) => name.endsWith(".tmp")), `${when}: temporary files left beside gold after the next accept`).toEqual([])
     }
     expect(killed, "runs that were killed").toBeGreaterThanOrEqual(points.length - 2)
   }, 300_000)

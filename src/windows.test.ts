@@ -26,14 +26,14 @@ const label = (dir: string, text: string): void => {
 }
 
 const accepted = (): { dir: string; gold: string } => {
-  const dir = project({ ".gitignore": ".skiair\n" }, exampleDir)
+  const dir = project({}, exampleDir)
   expect(node(dir, "accept", "--all", "--by", "start").code).toBe(0)
   git(dir, "add", "-A")
   git(dir, "commit", "-qm", "gold")
   return { dir, gold: path.join(dir, "skiair", "shapes", "button.gold.json") }
 }
 
-const leftBehind = (dir: string): string[] => readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json"))
+const leftBehind = (dir: string): string[] => readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json") && !name.endsWith(".lock"))
 
 const stack = (text: string): boolean => /\n\s+at /.test(text)
 

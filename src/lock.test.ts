@@ -130,7 +130,7 @@ describe("a lock whose holder skiair cannot see", () => {
   it.skipIf(process.platform === "win32")("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
     const file = path.join(dir, "u.gold.json")
-    writeFileSync(path.join(dir, "holder.mjs"), holder(file, 1500, "darwin"))
+    writeFileSync(path.join(dir, "holder.mjs"), holder(file, 5000, "darwin"))
     writeFileSync(path.join(dir, "waiter.mjs"), waiter(file, "darwin"))
     const held = spawn(process.execPath, [path.join(dir, "holder.mjs")], { stdio: "inherit" })
     const ended = new Promise((resolve) => held.on("exit", resolve))

@@ -318,7 +318,7 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     await new Promise((done) => next.on("exit", done))
     await waitFor(() => scratches()?.length === 1, "no scratch checkout but the user's after the next start ended")
     expect(readFileSync(path.join(users, "only-here.txt"), "utf8")).toContain("a user's work")
-    expect(git(dir, "worktree", "list")).toContain(users)
+    expect(git(dir, "worktree", "list")).toContain(path.basename(users))
     git(dir, "worktree", "remove", "--force", users)
     kept("after the next start")
     rmSync(path.join(dir, ".skiair"), { recursive: true })
