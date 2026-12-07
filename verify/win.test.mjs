@@ -748,6 +748,31 @@ export default { ...base, adapter: slow }
     expect(prunableBefore).toBe(true)
     expect(prunableAfter).toBe(false)
   }, 300_000)
+
+  it("an ordinary compare leaves the record of a user's worktree whose folder is away (an unplugged drive)", async () => {
+    const dir = await setup()
+    const mine = path.join(mkdtempSync(path.join(tmpdir(), "skv-drive-")), "tree")
+    git(dir, "worktree", "add", "--detach", "--quiet", mine, "HEAD")
+    writeFileSync(path.join(mine, "only-here.txt"), "work that exists only in this worktree\n")
+    git(mine, "add", "only-here.txt")
+    git(mine, "commit", "-qm", "only reachable from this worktree")
+    const only = git(mine, "rev-parse", "HEAD").trim()
+    const away = `${mine}-away`
+    execFileSync(win ? "cmd" : "mv", win ? ["/c", "move", mine, away] : [mine, away], { stdio: "ignore" })
+    const before = git(dir, "worktree", "list", "--porcelain").includes(only)
+    const compared = await cli(dir, "compare", "shapes/button")
+    const recordKept = git(dir, "worktree", "list", "--porcelain").includes(only)
+    execFileSync(win ? "cmd" : "mv", win ? ["/c", "move", away, mine] : [away, mine], { stdio: "ignore" })
+    let headBack
+    try {
+      headBack = git(mine, "rev-parse", "HEAD").trim()
+    } catch (error) {
+      headBack = String(error.message).split("\n")[0]
+    }
+    seen("user-worktree", { compare: compared.code, recordBefore: before, recordKept, headBack: headBack === only ? "same commit" : headBack })
+    expect(before).toBe(true)
+    expect(recordKept).toBe(true)
+  }, 300_000)
 })
 
 describe("compare with a workspace package linked into node_modules", () => {

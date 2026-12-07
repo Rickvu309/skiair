@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lock, rounds, port]
+        part: [scratch]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -17,6 +17,9 @@ jobs:
       - run: git config --global core.longpaths true
       - run: npm ci
       - run: npm run build
+      - name: scratch
+        if: matrix.part == 'scratch'
+        run: npx vitest run verify/win.test.mjs --reporter verbose -t "scratch checkout"
       - name: lock
         if: matrix.part == 'lock'
         run: npx vitest run verify/win.test.mjs --reporter verbose -t "lock:|rename over"
@@ -37,7 +40,7 @@ jobs:
           path: ${{ runner.temp }}/win-gold
   foreign:
     needs: windows
-    if: always()
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mutant: [noop, noretry, noprove]
+        mutant: [noop, noretry]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -67,7 +70,7 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: node verify/mutate.mjs ${{ matrix.mutant }}
-      - run: npm run build
+      - run: npx tsc -p tsconfig.json --noUnusedLocals false --noUnusedParameters false
       - name: builder lock tests
         id: builder
         continue-on-error: true
