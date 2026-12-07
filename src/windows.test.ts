@@ -33,10 +33,7 @@ const accepted = (): { dir: string; gold: string } => {
   return { dir, gold: path.join(dir, "skiair", "shapes", "button.gold.json") }
 }
 
-const leftBehind = (dir: string): string[] => [
-  ...readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json")),
-  ...readdirSync(path.join(dir, ".skiair", "tmp")),
-]
+const leftBehind = (dir: string): string[] => readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json"))
 
 const stack = (text: string): boolean => /\n\s+at /.test(text)
 

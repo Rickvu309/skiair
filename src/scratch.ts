@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { hostname } from "node:os"
 import path from "node:path"
 import { realPath, shownPath } from "./files.ts"
@@ -34,8 +34,25 @@ export const removeScratch = (top: string, dir: string): void => {
   }
 }
 
-export const leftoverScratches = (top: string): string[] =>
-  git(top, ["worktree", "list", "--porcelain"])
+const mark = "skiair-scratch"
+
+export const markScratch = (dir: string): void => writeFileSync(path.join(git(dir, ["rev-parse", "--absolute-git-dir"]), mark), "")
+
+const marked = (top: string): Set<string> => {
+  const records = path.join(git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "worktrees")
+  const found = new Set<string>()
+  for (const name of existsSync(records) ? readdirSync(records) : []) {
+    try {
+      if (existsSync(path.join(records, name, mark))) found.add(path.resolve(path.dirname(readFileSync(path.join(records, name, "gitdir"), "utf8").trim())))
+    } catch {
+      continue
+    }
+  }
+  return found
+}
+
+export const leftoverScratches = (top: string): string[] => {
+  const named = git(top, ["worktree", "list", "--porcelain"])
     .split("\n")
     .filter((line) => line.startsWith("worktree "))
     .map((line) => line.slice("worktree ".length))
@@ -43,6 +60,10 @@ export const leftoverScratches = (top: string): string[] =>
       const match = scratchName.exec(path.basename(dir))
       return match !== null && match[1] === host && !alive(Number(match[2]))
     })
+  if (named.length === 0) return []
+  const ours = marked(top)
+  return named.filter((dir) => ours.has(path.resolve(dir)))
+}
 
 
 const outside = (relative: string): boolean => relative === "" || relative.startsWith("..") || path.isAbsolute(relative)

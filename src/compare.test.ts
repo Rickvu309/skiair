@@ -8,7 +8,7 @@ import { verdictOf } from "./compare.ts"
 import { exampleDir, git, project, run } from "./fixture.ts"
 import { decodePng, encodePng } from "./png.ts"
 import { defaultPlants } from "./plants.ts"
-import { host } from "./scratch.ts"
+import { host, markScratch } from "./scratch.ts"
 
 const png = path.join(import.meta.dirname, "png.ts")
 
@@ -301,16 +301,25 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
       kept(`after compare was ended by ${signal}`)
     }
     const gone = spawnSync(process.execPath, ["-e", ""]).pid
-    const leftover = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-left`)
-    git(dir, "worktree", "add", "--detach", "--quiet", leftover, "HEAD")
-    const folderless = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-folderless`)
-    git(dir, "worktree", "add", "--detach", "--quiet", folderless, "HEAD")
+    const scratchLike = (name: string, ours: boolean): string => {
+      const at = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-${name}`)
+      git(dir, "worktree", "add", "--detach", "--quiet", at, "HEAD")
+      if (ours) markScratch(at)
+      return at
+    }
+    const leftover = scratchLike("left", true)
+    const folderless = scratchLike("folderless", true)
     rmSync(folderless, { recursive: true, force: true })
+    const users = scratchLike("users", false)
+    writeFileSync(path.join(users, "only-here.txt"), "a user's work in a folder named like a scratch checkout\n")
     const next = start()
     await waitFor(() => !existsSync(leftover) && !git(dir, "worktree", "list").includes(folderless), "the leftover checkouts removed on the next start")
     next.kill("SIGTERM")
     await new Promise((done) => next.on("exit", done))
-    await waitFor(() => scratches()?.length === 0, "no scratch checkout after the next start ended")
+    await waitFor(() => scratches()?.length === 1, "no scratch checkout but the user's after the next start ended")
+    expect(readFileSync(path.join(users, "only-here.txt"), "utf8")).toContain("a user's work")
+    expect(git(dir, "worktree", "list")).toContain(users)
+    git(dir, "worktree", "remove", "--force", users)
     kept("after the next start")
     rmSync(path.join(dir, ".skiair"), { recursive: true })
     expect((await run(dir, "compare", button, "--seed", "1")).out).toContain("2 drawn in a scratch checkout")

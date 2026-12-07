@@ -1,11 +1,11 @@
 import { execFile, spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { describe, expect, it } from "vitest"
-import { exampleDir, git, project, run } from "./fixture.ts"
+import { exampleDir, git, node, project, run } from "./fixture.ts"
 
 const module = (name: string): string => JSON.stringify(pathToFileURL(path.join(import.meta.dirname, name)).href)
 const entry = module("index.ts")
@@ -27,7 +27,7 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 for (let round = 1; round <= ${String(total)}; round++) {
   while (!existsSync(path.join(dir, "go-" + round))) sleep(1)
   writeFileSync(path.join(dir, "waiting-" + round + "-${String(id)}"), "")
-  lockGold(dir, path.join(dir, "u.gold.json"), () => {
+  lockGold(path.join(dir, "u.gold.json"), () => {
     appendFileSync(path.join(dir, "log"), "enter ${String(id)}\\n")
     const count = Number(readFileSync(path.join(dir, "count"), "utf8"))
     sleep(1)
@@ -40,7 +40,7 @@ for (let round = 1; round <= ${String(total)}; round++) {
 
 const holder = (dir: string, round: number): string => `import { writeFileSync } from "node:fs"
 import { lockGold } from ${module("gold.ts")}
-lockGold(${JSON.stringify(dir)}, ${JSON.stringify(path.join(dir, "u.gold.json"))}, () => {
+lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => {
   writeFileSync(${JSON.stringify(path.join(dir, `held-${String(round)}`))}, "")
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000)
 })
@@ -84,8 +84,7 @@ describe("the gold lock across processes", () => {
     expect(overlaps, "lines where two processes held the lock at once").toEqual([])
     expect(log).toHaveLength(rounds * contenders * 2)
     expect(Number(readFileSync(path.join(dir, "count"), "utf8")), "writes kept").toBe(rounds * contenders)
-    expect(readdirSync(path.join(dir, ".skiair", "locks"))).toEqual([])
-    expect(readdirSync(path.join(dir, ".skiair", "tmp"))).toEqual([])
+    expect(readdirSync(dir).filter((name) => name.includes(".lock") || name.endsWith(".tmp"))).toEqual([])
   }, Math.max(120_000, rounds * 3_000))
 })
 
@@ -171,14 +170,19 @@ describe("a process killed at each write", () => {
       spawnSync(process.execPath, script(at), { cwd: dir })
       if (!existsSync(counted)) killed++
       expect(whole(dir), when).toEqual([])
-      expect(readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json")), when).toEqual([])
+      const shapes = path.join(dir, "skiair", "shapes")
+      const left = readdirSync(shapes).filter((name) => !name.endsWith(".json"))
+      expect(left.filter((name) => !/\.json\.(?:(?:judging\.)?lock|(?:lock\.)?\d+\.\d+\.\d+\.tmp)$/.test(name)), when).toEqual([])
+      const old = new Date(Date.now() - 60_000)
+      for (const name of left) utimesSync(path.join(shapes, name), old, old)
       const started = Date.now()
-      const again = await run(dir, "accept", button, "--by", "Ben")
+      const again = node(dir, "accept", button, "--by", "Ben")
       expect(again.code, `${when}: ${again.out} ${again.err}`).toBe(0)
       expect(Date.now() - started, when).toBeLessThan(10_000)
       const gold = JSON.parse(readFileSync(path.join(dir, "skiair", "shapes", "button.gold.json"), "utf8")) as { looks: Record<string, { by: string }> }
       expect([gold.looks["light"]?.by, gold.looks["dark"]?.by], when).toEqual(["Ben", "Ben"])
       expect((await run(dir, "check", button)).code, when).toBe(0)
+      expect(readdirSync(shapes).filter((name) => !name.endsWith(".json") && !name.endsWith(".judging.lock")), `${when}: left beside gold after the next accept`).toEqual([])
     }
     expect(killed, "runs that were killed").toBeGreaterThanOrEqual(points.length - 2)
   }, 300_000)

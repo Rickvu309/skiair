@@ -1,8 +1,7 @@
-import { randomBytes } from "node:crypto"
 import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
-
-export class LockError extends Error {}
+import { threadId } from "node:worker_threads"
+import { LockError } from "./lock.ts"
 
 const windows = process.platform === "win32"
 
@@ -27,13 +26,7 @@ const patiently = <T>(work: () => T, limit = heldSeconds * 1000): T => {
 
 export const shownPath = (from: string, to: string): string => path.relative(from, to).split(path.sep).join("/")
 
-export const storeOf = (root: string, kind: string): string => {
-  const dir = path.join(root, ".skiair", kind)
-  mkdirSync(dir, { recursive: true })
-  return dir
-}
-
-const leftover = /^(\d+)-[0-9a-f]+\.tmp$/
+const leftover = /\.(?:json|lock|reap-[0-9a-f]{16})\.(\d+)\.\d+\.\d+\.tmp$/
 
 const leftoverAfter = 10_000
 
@@ -46,12 +39,18 @@ const alive = (pid: number): boolean => {
   }
 }
 
-const swept = new Set<string>()
+const swept = new Map<string, number>()
 
 const sweep = (dir: string): void => {
-  if (swept.has(dir)) return
-  swept.add(dir)
-  for (const name of readdirSync(dir)) {
+  if (Date.now() - (swept.get(dir) ?? -Infinity) < leftoverAfter) return
+  swept.set(dir, Date.now())
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return
+  }
+  for (const name of names) {
     const pid = leftover.exec(name)?.[1]
     if (pid === undefined || alive(Number(pid))) continue
     try {
@@ -71,29 +70,23 @@ const removeTemp = (temp: string): void => {
   }
 }
 
-const otherDrive = (root: string, file: string): LockError =>
-  new LockError(
-    `.skiair is on another file system than ${shownPath(root, path.dirname(file)) || "."}, so skiair cannot write ${shownPath(root, file)} in one step through a temporary file in .skiair/tmp; make .skiair a folder of the project, not a link to another drive`,
-  )
+let temporary = 0
 
-const written = (root: string, file: string, text: string): string => {
-  const temps = storeOf(root, "tmp")
-  sweep(temps)
+const written = (file: string, text: string): string => {
   mkdirSync(path.dirname(file), { recursive: true })
-  if (statSync(temps).dev !== statSync(path.dirname(file)).dev) throw otherDrive(root, file)
-  const temp = path.join(temps, `${String(process.pid)}-${randomBytes(8).toString("hex")}.tmp`)
+  sweep(path.dirname(file))
+  const temp = `${file}.${String(process.pid)}.${String(threadId)}.${String(temporary++)}.tmp`
   writeFileSync(temp, text)
   return temp
 }
 
 const blocked = (root: string, file: string, error: unknown, doing: string): unknown => {
-  if (codeOf(error) === "EXDEV") return otherDrive(root, file)
   if (!held(error)) return error
   return new LockError(`another program has ${shownPath(root, file)} open, so skiair could not ${doing} it within ${String(heldSeconds)} s${doing === "read" ? "" : "; the file is unchanged"}; once that program lets it go, run the command again`)
 }
 
 export const replace = (root: string, file: string, text: string): void => {
-  const temp = written(root, file, text)
+  const temp = written(file, text)
   try {
     patiently(() => renameSync(temp, file))
   } catch (error) {
@@ -102,15 +95,14 @@ export const replace = (root: string, file: string, text: string): void => {
   }
 }
 
-export const create = (root: string, file: string, text: string): boolean => {
-  const temp = written(root, file, text)
+export const create = (file: string, text: string): boolean => {
+  const temp = written(file, text)
   try {
     patiently(() => linkSync(temp, file), 1000)
     return true
   } catch (error) {
     const code = codeOf(error)
     if (code === "EEXIST") return false
-    if (code === "EXDEV") throw otherDrive(root, file)
     if (code !== "EPERM" && code !== "ENOTSUP" && code !== "ENOSYS") throw error
     try {
       writeFileSync(file, text, { flag: "wx" })

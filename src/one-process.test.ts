@@ -155,7 +155,7 @@ export default { timeoutSeconds: 2, adapter: { units: () => [{ id: "u" }, { id: 
     const gold = path.join(dir, "skiair", "u.gold.json")
     const holder = spawn(process.execPath, ["--input-type=module", "-e", `import { writeFileSync } from "node:fs"
 import { lockGold } from ${JSON.stringify(lockModule)}
-lockGold(${JSON.stringify(dir)}, ${JSON.stringify(gold)}, () => { writeFileSync(${JSON.stringify(path.join(dir, "held"))}, ""); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000) })`], { stdio: "inherit" })
+lockGold(${JSON.stringify(gold)}, () => { writeFileSync(${JSON.stringify(path.join(dir, "held"))}, ""); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000) })`], { stdio: "inherit" })
     const ended = new Promise((resolve) => holder.on("exit", resolve))
     while (!existsSync(path.join(dir, "held"))) await new Promise((resolve) => setTimeout(resolve, 10))
     const { outcomes } = together(dir, { accept: { args: ["accept", "u", "--by", "again"] }, check: { args: ["check", "v"] } })

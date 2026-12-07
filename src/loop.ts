@@ -1,4 +1,5 @@
 import { configName } from "./config.ts"
+import { goldFile, unignored } from "./gold.ts"
 import { emit, quoted, type Context } from "./commands.ts"
 import { cheapLines, cheapPass, count, judgedLines, plainCheap, type EvalOptions } from "./eval.ts"
 import { heldShareOf, splitHeld } from "./held.ts"
@@ -28,6 +29,8 @@ export const evaluateLoop = async (context: Context, options: EvalOptions): Prom
   })
   const ready = shown.filter((cheap): cheap is Ready => cheap.status === "ready")
   const only = { ...(options.look === undefined ? {} : { look: options.look }), ...(options.case === undefined ? {} : { case: options.case }) }
+  const note = loop.length === 0 || ready[0] === undefined ? undefined : unignored(context.project.root, goldFile(context.project.root, context.project.config.adapter, ready[0].unit))
+  if (note !== undefined) warnings.add(note)
   const judged = loop.length === 0 || ready.length === 0 ? undefined : await judgeUnits(context, ready, { judges: loop, minVendors }, only, warnings)
   const used = new Map([...(judged?.rounds ?? [])].map(([unit, taken]) => [unit.id, taken.used] as const))
   const spent = (judged?.spent ?? []).map((unit) => unit.id)

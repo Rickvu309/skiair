@@ -1,2 +1,4 @@
 .skiair
 out
+*.json.*lock*
+*.json.*.tmp

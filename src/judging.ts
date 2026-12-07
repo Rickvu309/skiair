@@ -28,6 +28,7 @@ export type Judged = {
   readonly unpainted: readonly string[]
   readonly rounds: ReadonlyMap<Unit, Spent>
   readonly spent: readonly Unit[]
+  readonly books: ReadonlyMap<Unit, Book>
 }
 
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -150,10 +151,10 @@ export const judgeUnits = async (context: Context, ready: readonly Ready[], aski
   const wanting = new Set([...needsOf(asking, booksOf(context, ready), ready).values()].flat().map((need) => need.unit))
   const asked = ready.filter((each) => wanting.has(each.unit))
   if (asked.length === 0) {
-    return { reports: idle(asking.judges), pairs: pairsOf(ready, booksOf(context, ready), asking.judges, asking.minVendors), unpainted: [], rounds: new Map(), spent: [] }
+    const books = booksOf(context, ready)
+    return { reports: idle(asking.judges), pairs: pairsOf(ready, books, asking.judges, asking.minVendors), unpainted: [], rounds: new Map(), spent: [], books }
   }
   return await whileJudging(
-    root,
     asked.map((each) => golds.get(each.unit) as string),
     async (): Promise<Judged> => {
       const books = booksOf(context, ready)
@@ -213,7 +214,7 @@ export const judgeUnits = async (context: Context, ready: readonly Ready[], aski
           return { judge: judge.id, batches: planned.length, asked: asks, stored, failed }
         }),
       )
-      return { reports, pairs: pairsOf(ready, books, asking.judges, asking.minVendors), unpainted, rounds, spent }
+      return { reports, pairs: pairsOf(ready, books, asking.judges, asking.minVendors), unpainted, rounds, spent, books }
     },
   )
 }

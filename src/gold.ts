@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 import { globSync } from "node:fs"
 import path from "node:path"
 import { SetupError } from "./config.ts"
@@ -27,6 +28,13 @@ export const goldFile = (root: string, adapter: Adapter, unit: Unit): string =>
   path.resolve(root, adapter.goldPath?.(unit) ?? path.join("skiair", `${unit.id}.gold.json`))
 
 export const defaultGold: readonly string[] = ["skiair/**/*.gold.json"]
+
+export const ignorePatterns = ["*.json.*lock*", "*.json.*.tmp"] as const
+
+export const unignored = (root: string, gold: string): string | undefined =>
+  spawnSync("git", ["check-ignore", "-q", "--", `${gold}.lock`], { cwd: root, stdio: "ignore" }).status === 1
+    ? `git does not ignore the lock and temporary files skiair keeps beside gold for a moment, so \`git add -A\` can stage one; add these two lines to .gitignore: ${ignorePatterns.join("  ")}`
+    : undefined
 
 const known = new WeakMap<readonly Unit[], Map<string, string>>()
 
@@ -176,7 +184,7 @@ export const besideGold = (gold: string, kind: string): string => `${gold.endsWi
 
 
 export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean =>
-  lockGold(root, gold, () => {
+  lockGold(gold, () => {
     const before = readText(root, file)
     const text = next(before)
     if (text === undefined || (text !== null && sameText(text, before))) return false
@@ -197,7 +205,8 @@ const merged = (unit: string, gold: Gold | undefined, verdicts: readonly Verdict
     const old = goldOf(gold, look)
     return [{ look, gold: old !== undefined && old.data === data && overrode === undefined ? old : { data, by, at, ...(overrode === undefined ? {} : { overrode }) } }]
   })
-  return { ...accepted, ...goldFrom(unit, [...kept, ...fresh]) }
+  const round = accepted.round === undefined ? undefined : Math.max(accepted.round, gold?.round ?? 0)
+  return { ...accepted, ...(round === undefined ? {} : { round }), ...goldFrom(unit, [...kept, ...fresh]) }
 }
 
 export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
@@ -208,8 +217,8 @@ export const acceptGold = (file: string, unit: string, verdicts: readonly Verdic
   }
   const first = next()
   if (first === undefined) return false
-  if (!first.existed && create(root, file, first.text)) return true
-  return lockGold(root, file, () => {
+  if (!first.existed && create(file, first.text)) return true
+  return lockGold(file, () => {
     for (;;) {
       const again = next()
       if (again === undefined) return false
@@ -217,12 +226,12 @@ export const acceptGold = (file: string, unit: string, verdicts: readonly Verdic
         replace(root, file, again.text)
         return true
       }
-      if (create(root, file, again.text)) return true
+      if (create(file, again.text)) return true
     }
   })
 }
 
-export const dropGold = (root: string, file: string): void => lockGold(root, file, () => remove(root, file))
+export const dropGold = (root: string, file: string): void => lockGold(file, () => remove(root, file))
 
 export type Stray = { readonly file: string; readonly gold?: Gold; readonly error?: string }
 
