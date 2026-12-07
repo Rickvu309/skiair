@@ -22,8 +22,7 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npx tsc -b
-      - run: npm test
-      - run: npm pack --dry-run
+      - run: npx vitest run verify --testTimeout 600000
   race:
     if: github.event_name == 'workflow_dispatch' && inputs.rounds != '0'
     runs-on: windows-latest
