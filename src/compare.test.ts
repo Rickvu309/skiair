@@ -266,7 +266,7 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
       spawn(process.execPath, ["--input-type=module", "-e", `import { runCli } from ${JSON.stringify(entry)}\nprocess.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () => {} })`, "compare", button], { cwd: dir, stdio: "ignore" })
     const scratches = (): string[] | undefined => {
       try {
-        return git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-"))
+        return git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-") && !line.endsWith(" prunable"))
       } catch {
         return undefined
       }
