@@ -1,10 +1,12 @@
 import { existsSync } from "node:fs"
+import { tmpdir } from "node:os"
 import path from "node:path"
 import { lookKey } from "./base.ts"
 import { loadAt, type Project } from "./config.ts"
 import { startCrew, type Crew } from "./crew.ts"
+import { shownPath } from "./files.ts"
 import { drawUnits } from "./run.ts"
-import { git, linkModules, removeScratch, scratchFolder } from "./scratch.ts"
+import { git, linkModules, markScratch, removeScratch, scratchFolder } from "./scratch.ts"
 
 export type BaseJob = {
   readonly top: string
@@ -46,6 +48,7 @@ let removed = false
 const remove = (): void => {
   if (removed) return
   removed = true
+  process.chdir(tmpdir())
   removeScratch(job.top, job.dir)
 }
 process.on("disconnect", () => {
@@ -68,6 +71,7 @@ const prepare = async (): Promise<{ project: Project; crew: Crew } | BaseReply> 
     if (inside.startsWith("..") || path.isAbsolute(inside)) return { problems: [`the ${what} ${file} is outside the repository ${job.top}, so the base commit cannot hold it`] }
   }
   git(job.top, ["worktree", "add", "--detach", "--quiet", job.dir, job.sha])
+  markScratch(job.dir)
   const copies = linkModules(job.top, job.dir, job.root, job.sha)
   if (copies.length > 0) {
     return {
@@ -78,7 +82,7 @@ const prepare = async (): Promise<{ project: Project; crew: Crew } | BaseReply> 
     }
   }
   const file = path.join(job.dir, path.relative(job.top, job.file))
-  if (!existsSync(file)) return { problems: [`${path.relative(job.top, job.file)} does not exist at ${at}, so the base cannot be drawn`] }
+  if (!existsSync(file)) return { problems: [`${shownPath(job.top, job.file)} does not exist at ${at}, so the base cannot be drawn`] }
   const folder = scratchFolder(job.top, job.dir, job.root, job.here)
   if (folder !== job.dir) process.chdir(folder)
   const place = { file, root: path.join(job.dir, path.relative(job.top, job.root)) }

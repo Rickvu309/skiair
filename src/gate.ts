@@ -1,12 +1,13 @@
-import path from "node:path"
+import { shownPath } from "./files.ts"
 import { updateBook, type Book } from "./answers.ts"
 import { ruleKey } from "./shown.ts"
 import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
-import { SetupError } from "./config.ts"
+import { configName, SetupError } from "./config.ts"
 import { cheapPass, count, failedLines } from "./eval.ts"
-import { acceptGold, dropGold, goldFile, LockError, readGold, today, type Accepted, type Overridden, type Verdict } from "./gold.ts"
+import { acceptGold, dropGold, goldFile, LockError, readGold, today, unignored, type Accepted, type Overridden, type Verdict } from "./gold.ts"
 import { booksOf, canPass, judgesOf, judgeUnits, type Judged, type Pair, type Ready } from "./judging.ts"
 import { heldRules, heldShareOf } from "./held.ts"
+import { whileJudging } from "./lock.ts"
 import { roundBudget, roundsUsed } from "./rounds.ts"
 import type { Result } from "./run.ts"
 import { changedScope, matches, selectUnits } from "./select.ts"
@@ -93,22 +94,37 @@ const verdictsOf = (results: readonly Result[], overrode?: readonly Overridden[]
     }
   })
 
-const pruneAnswers = (context: Context, plan: Plan, digests: ReadonlySet<string>): void => {
+type Answers = Record<string, Record<string, Record<string, Book["answers"][string][string][string]>>>
+
+const settleAnswers = (context: Context, plan: Plan, relied: Book | undefined, drawn: ReadonlySet<string>, everyLook: boolean): void => {
   if (plan.cheap.status === "no card") return
   const card = plan.cheap.card
+  const { root } = context.project
   const rules = new Set<string>(card === undefined ? [] : card.rules.map((rule) => ruleKey(card, rule)))
-  updateBook(plan.file, plan.unit.id, context.project.root, (book): Book | undefined => {
-    const answers: Record<string, Record<string, Record<string, Book["answers"][string][string][string]>>> = {}
-    let dropped = false
+  updateBook(plan.file, plan.unit.id, root, (book): Book | undefined => {
+    const gold = readGold(plan.file, plan.unit.id, root)
+    const inGold = new Set<string>([...Object.values(gold?.looks ?? {}), ...Object.values(gold?.cases ?? {}).flatMap((looks) => Object.values(looks))].map((look) => look.data))
+    const answers: Answers = {}
+    let changed = false
     for (const [judge, looks] of Object.entries(book.answers)) {
       for (const [look, kept] of Object.entries(looks)) {
         for (const [rule, stored] of Object.entries(kept)) {
-          if (digests.has(look) && rules.has(rule)) ((answers[judge] ??= {})[look] ??= {})[rule] = stored
-          else dropped = true
+          if (rules.has(rule) && (!everyLook || inGold.has(look) || drawn.has(look))) ((answers[judge] ??= {})[look] ??= {})[rule] = stored
+          else changed = true
         }
       }
     }
-    return dropped ? { ...book, answers } : undefined
+    for (const [judge, looks] of Object.entries(relied?.answers ?? {})) {
+      for (const [look, kept] of Object.entries(looks)) {
+        if (!drawn.has(look) || !inGold.has(look)) continue
+        for (const [rule, stored] of Object.entries(kept)) {
+          if (!rules.has(rule) || answers[judge]?.[look]?.[rule] !== undefined) continue
+          ;((answers[judge] ??= {})[look] ??= {})[rule] = stored
+          changed = true
+        }
+      }
+    }
+    return changed ? { ...book, round: Math.max(book.round, relied?.round ?? 0), answers } : undefined
   })
 }
 
@@ -124,8 +140,8 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   const { project } = context
   const { root, config } = project
   const { judges, minVendors } = judgesOf(context)
-  if (by === undefined) canPass(project.file, judges, minVendors)
-  const share = heldShareOf(config, project.file)
+  if (by === undefined) canPass(configName(project), judges, minVendors)
+  const share = heldShareOf(config, configName(project))
   const every = await allUnits(project)
   const lost = options.units.length > 0 || options.all ? strays(project, every) : []
   const narrowed = options.look !== undefined || options.case !== undefined
@@ -137,6 +153,8 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   const warnings = new Set<string>()
   const checked = units.length === 0 ? [] : await cheapPass(context, { units: [], changed: false, base: "HEAD", ...only }, warnings, { images: options.images }, units)
   const plans: Plan[] = checked.map((cheap) => ({ unit: cheap.unit, cheap, file: goldFile(root, config.adapter, cheap.unit) }))
+  const note = plans[0] === undefined ? undefined : unignored(root, plans[0].file)
+  if (note !== undefined) warnings.add(note)
   const reasons: Reason[] = checked.flatMap((cheap) => (cheap.status === "failed" && cheap.stage !== "draw" ? cheapReasons(cheap) : []))
   const ready = checked.filter((cheap): cheap is Ready => cheap.status === "ready")
   const warning = configWarning(judges, minVendors)
@@ -152,7 +170,7 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   }
   const judged: Judged | undefined =
     judgeable.length === 0 ? undefined : await judgeUnits(context, judgeable, { judges, minVendors }, only, warnings)
-  const books = booksOf(context, judgeable)
+  const books = judged?.books ?? booksOf(context, judgeable)
   if (judged !== undefined) {
     const spent = new Set(judged.spent.map((unit) => unit.id))
     reasons.push(
@@ -196,17 +214,20 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
     }
     const lookBy = by ?? (judgedUnit ? "judges" : "no judge")
     try {
-      if (acceptGold(plan.file, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
+      const write = (): void => {
+        if (acceptGold(plan.file, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
+        if (card !== undefined) settleAnswers(context, plan, book, new Set<string>(plan.cheap.all.flatMap((result) => (result.digest === undefined ? [] : [result.digest]))), !narrowed)
+      }
+      if (card === undefined) write()
+      else await whileJudging([plan.file], async () => write())
       accepted.push(...plan.cheap.all.filter((result) => result.status !== "same"))
-      if (override !== undefined) recorded.push(path.relative(root, plan.file))
-      const kept = readGold(plan.file, plan.unit.id, root)
-      if (card !== undefined && kept !== undefined) pruneAnswers(context, plan, new Set([...Object.values(kept.looks), ...Object.values(kept.cases ?? {}).flatMap((looks) => Object.values(looks))].map((look) => look.data)))
+      if (override !== undefined) recorded.push(shownPath(root, plan.file))
     } catch (error) {
       failed.push({ unit: plan.unit, look: "*", status: "error", findings: [], error: error instanceof Error ? error.message : String(error), fault: error instanceof LockError ? "lock" : "gold" })
     }
   }
   for (const stray of dropping) {
-    dropGold(stray.file)
+    dropGold(root, stray.file)
     files++
     accepted.push(...stray.results)
   }
@@ -226,7 +247,7 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
       accepted: order(accepted).map(plain),
       failed: order(failed).map(plain),
       files,
-      ...(kept.length === 0 ? {} : { kept: kept.map((stray) => path.relative(root, stray.file)) }),
+      ...(kept.length === 0 ? {} : { kept: kept.map((stray) => shownPath(root, stray.file)) }),
     },
     () => [
       ...columns(shown.map((reason) => [verb, reason.unit, reason.reason, [reason.look ?? "", reason.case ?? ""].filter((part) => part !== "").join(" "), reason.detail])),

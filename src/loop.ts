@@ -1,3 +1,5 @@
+import { configName } from "./config.ts"
+import { goldFile, unignored } from "./gold.ts"
 import { emit, quoted, type Context } from "./commands.ts"
 import { cheapLines, cheapPass, count, judgedLines, plainCheap, type EvalOptions } from "./eval.ts"
 import { heldShareOf, splitHeld } from "./held.ts"
@@ -13,8 +15,8 @@ const lastLine = (failed: boolean, parts: readonly string[]): string[] => {
 
 export const evaluateLoop = async (context: Context, options: EvalOptions): Promise<number> => {
   const { judges, minVendors } = judgesOf(context)
-  canPass(context.project.file, judges, minVendors)
-  const share = heldShareOf(context.project.config, context.project.file)
+  canPass(configName(context.project), judges, minVendors)
+  const share = heldShareOf(context.project.config, configName(context.project))
   const loop = loopJudgesOf(judges)
   const warnings = new Set<string>()
   const checked = await cheapPass(context, options, warnings)
@@ -27,6 +29,8 @@ export const evaluateLoop = async (context: Context, options: EvalOptions): Prom
   })
   const ready = shown.filter((cheap): cheap is Ready => cheap.status === "ready")
   const only = { ...(options.look === undefined ? {} : { look: options.look }), ...(options.case === undefined ? {} : { case: options.case }) }
+  const note = loop.length === 0 || ready[0] === undefined ? undefined : unignored(context.project.root, goldFile(context.project.root, context.project.config.adapter, ready[0].unit))
+  if (note !== undefined) warnings.add(note)
   const judged = loop.length === 0 || ready.length === 0 ? undefined : await judgeUnits(context, ready, { judges: loop, minVendors }, only, warnings)
   const used = new Map([...(judged?.rounds ?? [])].map(([unit, taken]) => [unit.id, taken.used] as const))
   const spent = (judged?.spent ?? []).map((unit) => unit.id)
@@ -52,7 +56,7 @@ export const evaluateLoop = async (context: Context, options: EvalOptions): Prom
       ...(judged !== undefined
         ? judgedLines(judged)
         : judges.length === 0 && asks > 0
-          ? [`no judges in ${context.project.file}; add judges to ask the ${count(asks, "rule")}`]
+          ? [`no judges in ${configName(context.project)}; add judges to ask the ${count(asks, "rule")}`]
           : []),
       ...[...used].map(([unit, round]) => `${unit}: judge round ${String(round)} of ${String(roundBudget)} since its gold, eval and accept alike`),
       ...spent.map(

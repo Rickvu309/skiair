@@ -1,7 +1,8 @@
-import { existsSync, globSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import { globSync } from "node:fs"
 import path from "node:path"
 import { SetupError } from "./config.ts"
-import { create, replace } from "./files.ts"
+import { create, readText, realPath, remove, replace, sameText, shownPath } from "./files.ts"
 import { lockGold } from "./lock.ts"
 import { isRecord } from "./diff.ts"
 import type { Digest } from "./digest.ts"
@@ -28,7 +29,12 @@ export const goldFile = (root: string, adapter: Adapter, unit: Unit): string =>
 
 export const defaultGold: readonly string[] = ["skiair/**/*.gold.json"]
 
-const posix = (relative: string): string => relative.split(path.sep).join("/")
+export const ignorePatterns = ["*.gold.json.*", "*.answers.json.*"] as const
+
+export const unignored = (root: string, gold: string): string | undefined =>
+  spawnSync("git", ["check-ignore", "-q", "--", `${gold}.lock`], { cwd: root, stdio: "ignore" }).status === 1
+    ? `git does not ignore the lock and temporary files skiair keeps beside gold for a moment, so \`git add -A\` can stage one; add these two lines to .gitignore: ${(gold.endsWith(".gold.json") ? ignorePatterns : [`${path.basename(gold)}.*`, ignorePatterns[1]]).join("  ")}`
+    : undefined
 
 const known = new WeakMap<readonly Unit[], Map<string, string>>()
 
@@ -40,6 +46,7 @@ export const goldFiles = (root: string, adapter: Adapter, units: readonly Unit[]
   const problems: string[] = []
   for (const unit of units) {
     if (typeof unit.id !== "string" || unit.id === "") throw new SetupError(`units() lists a unit whose id is ${JSON.stringify(unit.id)}; an id is a string that is not empty`)
+    if (unit.id.includes("\\")) throw new SetupError(`units() lists the unit ${unit.id}, whose id holds a backslash, which names another gold file on Windows than on Linux and macOS; use / between the parts of an id`)
     let file: string
     try {
       file = goldFile(root, adapter, unit)
@@ -51,10 +58,10 @@ export const goldFiles = (root: string, adapter: Adapter, units: readonly Unit[]
     if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
       problems.push(`the gold file of unit ${unit.id} is outside the root ${root}: ${file}; give it an id without "..", or a goldPath inside the root`)
     } else if (owner !== undefined) {
-      problems.push(`units ${owner} and ${unit.id} share the gold file ${relative}; give each unit its own id, or its own goldPath`)
-    } else if (!globs.some((glob) => path.matchesGlob(posix(relative), glob))) {
+      problems.push(`units ${owner} and ${unit.id} share the gold file ${shownPath(root, file)}; give each unit its own id, or its own goldPath`)
+    } else if (!globs.some((glob) => path.posix.matchesGlob(shownPath(root, file), glob))) {
       problems.push(
-        `the gold file of unit ${unit.id}, ${posix(relative)}, matches no glob in gold (${globs.join(", ")}); list where your goldPath puts gold in the config's gold, such as gold: ["${posix(path.dirname(relative))}/*.json"]`,
+        `the gold file of unit ${unit.id}, ${shownPath(root, file)}, matches no glob in gold (${globs.join(", ")}); list where your goldPath puts gold in the config's gold, such as gold: ["${path.posix.dirname(shownPath(root, file))}/*.json"]`,
       )
     }
     owners.set(file, unit.id)
@@ -91,8 +98,8 @@ const shapeProblem = (parsed: Record<string, unknown>): boolean =>
   !count(parsed["round"]) ||
   (parsed["warnings"] !== undefined && (!Array.isArray(parsed["warnings"]) || parsed["warnings"].some((line) => typeof line !== "string")))
 
-const parseGold = (file: string, text: string, root?: string): Gold => {
-  const shown = root === undefined ? file : path.relative(root, file)
+const parseGold = (file: string, text: string, root: string): Gold => {
+  const shown = shownPath(root, file)
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -108,16 +115,18 @@ const parseGold = (file: string, text: string, root?: string): Gold => {
   return { ...gold, looks: gold.looks ?? {} }
 }
 
-const goldIn = (file: string, text: string, unit?: string, root?: string): Gold => {
+const goldIn = (file: string, text: string, unit: string | undefined, root: string): Gold => {
   const gold = parseGold(file, text, root)
   if (unit !== undefined && gold.unit !== unit) {
-    throw new Error(`${root === undefined ? file : path.relative(root, file)} holds the gold of ${gold.unit}, not ${unit}; fix its goldPath, or delete the file and accept again`)
+    throw new Error(`${shownPath(root, file)} holds the gold of ${gold.unit}, not ${unit}; fix its goldPath, or delete the file and accept again`)
   }
   return gold
 }
 
-export const readGold = (file: string, unit?: string, root?: string): Gold | undefined =>
-  existsSync(file) ? goldIn(file, readFileSync(file, "utf8"), unit, root) : undefined
+export const readGold = (file: string, unit: string | undefined, root: string): Gold | undefined => {
+  const text = readText(root, file)
+  return text === undefined ? undefined : goldIn(file, text, unit, root)
+}
 
 const own = <T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
   record !== undefined && Object.hasOwn(record, key) ? record[key] : undefined
@@ -174,17 +183,18 @@ export const goldText = (gold: Gold): string => {
 export const besideGold = (gold: string, kind: string): string => `${gold.endsWith(".gold.json") ? gold.slice(0, -".gold.json".length) : gold}.${kind}.json`
 
 
-export const updateBeside = (gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean =>
-  lockGold(gold, () => {
-    const before = existsSync(file) ? readFileSync(file, "utf8") : undefined
+export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean => {
+  return lockGold(gold, () => {
+    const before = readText(root, file)
     const text = next(before)
-    if (text === undefined || text === before) return false
+    if (text === undefined || (text !== null && sameText(text, before))) return false
     if (text === null) {
       if (before === undefined) return false
-      rmSync(file, { force: true })
-    } else replace(file, text)
+      remove(root, file)
+    } else replace(root, file, text)
     return true
   })
+}
 
 export type Verdict = { readonly look: Look; readonly data: Digest | undefined; readonly overrode?: readonly Overridden[] }
 
@@ -196,14 +206,15 @@ const merged = (unit: string, gold: Gold | undefined, verdicts: readonly Verdict
     const old = goldOf(gold, look)
     return [{ look, gold: old !== undefined && old.data === data && overrode === undefined ? old : { data, by, at, ...(overrode === undefined ? {} : { overrode }) } }]
   })
-  return { ...accepted, ...goldFrom(unit, [...kept, ...fresh]) }
+  const round = accepted.round === undefined ? undefined : Math.max(accepted.round, gold?.round ?? 0)
+  return { ...accepted, ...(round === undefined ? {} : { round }), ...goldFrom(unit, [...kept, ...fresh]) }
 }
 
-export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root?: string, accepted: Accepted = {}): boolean => {
+export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
   const next = (): { readonly text: string; readonly existed: boolean } | undefined => {
-    const before = existsSync(file) ? readFileSync(file, "utf8") : undefined
+    const before = readText(root, file)
     const text = goldText(merged(unit, before === undefined ? undefined : goldIn(file, before, unit, root), verdicts, by, at, accepted))
-    return text === before ? undefined : { text, existed: before !== undefined }
+    return sameText(text, before) ? undefined : { text, existed: before !== undefined }
   }
   const first = next()
   if (first === undefined) return false
@@ -213,7 +224,7 @@ export const acceptGold = (file: string, unit: string, verdicts: readonly Verdic
       const again = next()
       if (again === undefined) return false
       if (again.existed) {
-        replace(file, again.text)
+        replace(root, file, again.text)
         return true
       }
       if (create(file, again.text)) return true
@@ -221,7 +232,7 @@ export const acceptGold = (file: string, unit: string, verdicts: readonly Verdic
   })
 }
 
-export const dropGold = (file: string): void => lockGold(file, () => rmSync(file, { force: true }))
+export const dropGold = (root: string, file: string): void => lockGold(file, () => remove(root, file))
 
 export type Stray = { readonly file: string; readonly gold?: Gold; readonly error?: string }
 
@@ -229,7 +240,7 @@ const skipped = new Set(["node_modules", ".git", ".skiair"])
 
 const within = (root: string, file: string): boolean => {
   try {
-    const relative = path.relative(realpathSync(root), realpathSync(file))
+    const relative = path.relative(realPath(root), realPath(file))
     return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
   } catch {
     return false
@@ -251,12 +262,13 @@ export const strayGold = (root: string, claimed: ReadonlySet<string>, globs: rea
     .filter((file) => !claimed.has(file) && file.endsWith(".json") && within(root, file))
     .sort()
     .flatMap((file): Stray[] => {
-      let text: string
+      let text: string | undefined
       try {
-        text = readFileSync(file, "utf8")
+        text = readText(root, file)
       } catch {
         return []
       }
+      if (text === undefined) return []
       if (!markedGold(text)) return []
       try {
         return [{ file, gold: parseGold(file, text, root) }]

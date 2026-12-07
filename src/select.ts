@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
-import { realpathSync } from "node:fs"
 import path from "node:path"
 import { SetupError, type Project } from "./config.ts"
+import { realPath } from "./files.ts"
 import { goldFile } from "./gold.ts"
 import type { Unit } from "./types.ts"
 
@@ -42,7 +42,7 @@ export const changedFiles = (root: string, base: string, command = "check"): Cha
   const tracked = git(top, ["diff", "--name-only", "--no-renames", "-z", from])
   const untracked = git(top, ["ls-files", "--others", "--exclude-standard", "-z"])
   if (tracked === undefined || untracked === undefined) throw new SetupError(`git could not list the files changed since ${base} in ${top}`)
-  const cache = `${path.relative(top, realpathSync(root)).split(path.sep).filter(Boolean).concat(".skiair").join("/")}/`
+  const cache = `${path.relative(realPath(top), realPath(root)).split(path.sep).filter(Boolean).concat(".skiair").join("/")}/`
   return { top, files: [...new Set([...names(tracked), ...names(untracked)])].filter((file) => !file.startsWith(cache)).sort() }
 }
 
@@ -83,10 +83,11 @@ export const changedScope = async (project: Project, all: readonly Unit[], chose
   if (files.length === 0) return { files, units: [], named: [] }
   const reached = await reachOf(project, all, files)
   if (reached.ids === undefined) return { files, units: [...chosen], named: undefined, ...(reached.note === undefined ? {} : { note: reached.note }) }
-  const real = realpathSync(project.root)
+  const real = realPath(project.root)
+  const repository = realPath(top)
   const changed = new Set(files)
   const touched = (unit: Unit): boolean =>
-    changed.has(path.relative(top, path.join(real, path.relative(project.root, goldFile(project.root, project.config.adapter, unit)))).split(path.sep).join("/"))
+    changed.has(path.relative(repository, path.join(real, path.relative(project.root, goldFile(project.root, project.config.adapter, unit)))).split(path.sep).join("/"))
   const ids = new Set(reached.ids)
   const units = chosen.filter((unit) => ids.has(unit.id) || touched(unit))
   return { files, units, named: reached.ids, gold: units.filter((unit) => !ids.has(unit.id)).length }

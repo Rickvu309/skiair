@@ -1,6 +1,38 @@
-import { linkSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { linkSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { threadId } from "node:worker_threads"
+import { LockError } from "./lock.ts"
+
+const windows = process.platform === "win32"
+
+const codeOf = (error: unknown): string | undefined => (error as { code?: string }).code
+
+const pause = new Int32Array(new SharedArrayBuffer(4))
+
+const held = (error: unknown): boolean => windows && ["EPERM", "EACCES", "EBUSY"].includes(codeOf(error) ?? "")
+
+export const heldSeconds = 10
+
+const patiently = <T>(work: () => T, limit = heldSeconds * 1000): T => {
+  for (let wait = 1, waited = 0; ; waited += wait, wait = Math.min(wait * 2, 100)) {
+    try {
+      return work()
+    } catch (error) {
+      if (!held(error) || waited > limit) throw error
+      Atomics.wait(pause, 0, 0, wait)
+    }
+  }
+}
+
+export const shownPath = (from: string, to: string): string => path.relative(from, to).split(path.sep).join("/")
+
+const removeTemp = (temp: string): void => {
+  try {
+    patiently(() => rmSync(temp, { force: true }))
+  } catch {
+    return
+  }
+}
 
 let temporary = 0
 
@@ -11,33 +43,59 @@ const written = (file: string, text: string): string => {
   return temp
 }
 
-export const replace = (file: string, text: string): void => {
+const blocked = (root: string, file: string, error: unknown, doing: string): unknown => {
+  if (!held(error)) return error
+  return new LockError(`another program has ${shownPath(root, file)} open, so skiair could not ${doing} it within ${String(heldSeconds)} s${doing === "read" ? "" : "; the file is unchanged"}; once that program lets it go, run the command again`)
+}
+
+export const replace = (root: string, file: string, text: string): void => {
   const temp = written(file, text)
   try {
-    renameSync(temp, file)
+    patiently(() => renameSync(temp, file))
   } catch (error) {
-    rmSync(temp, { force: true })
-    throw error
+    removeTemp(temp)
+    throw blocked(root, file, error, "replace")
   }
 }
 
 export const create = (file: string, text: string): boolean => {
   const temp = written(file, text)
   try {
-    linkSync(temp, file)
+    patiently(() => linkSync(temp, file), 1000)
     return true
   } catch (error) {
-    const code = (error as { code?: string }).code
+    const code = codeOf(error)
     if (code === "EEXIST") return false
     if (code !== "EPERM" && code !== "ENOTSUP" && code !== "ENOSYS") throw error
     try {
       writeFileSync(file, text, { flag: "wx" })
       return true
     } catch (again) {
-      if ((again as { code?: string }).code === "EEXIST") return false
+      if (codeOf(again) === "EEXIST") return false
       throw again
     }
   } finally {
-    rmSync(temp, { force: true })
+    removeTemp(temp)
   }
 }
+
+export const remove = (root: string, file: string): void => {
+  try {
+    patiently(() => rmSync(file, { force: true }))
+  } catch (error) {
+    throw blocked(root, file, error, "delete")
+  }
+}
+
+export const readText = (root: string, file: string): string | undefined => {
+  try {
+    return patiently(() => readFileSync(file, "utf8"))
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return undefined
+    throw blocked(root, file, error, "read")
+  }
+}
+
+export const sameText = (text: string, before: string | undefined): boolean => before !== undefined && (text === before || text === before.replaceAll("\r\n", "\n"))
+
+export const realPath = (file: string): string => (windows ? realpathSync.native(file) : realpathSync(file))

@@ -1,7 +1,5 @@
-import { spawnSync } from "node:child_process"
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { exampleDir, git, project, run } from "./fixture.ts"
 
@@ -136,21 +134,38 @@ describe("the shapes example, end to end", () => {
   })
 })
 
-describe("on Windows", () => {
-  it("refuses every command in one line, exit 2, and in one JSON document under --json", () => {
-    const dir = project({}, exampleDir)
-    const entry = pathToFileURL(path.join(import.meta.dirname, "index.ts")).href
-    const script = `Object.defineProperty(process, "platform", { value: "win32" })
-const { runCli } = await import(${JSON.stringify(entry)})
-process.exitCode = await runCli(process.argv.slice(1), { out: (line) => console.log(line), err: (line) => console.error(line) })`
-    const refusal = "skiair does not support Windows yet; run it on Linux or macOS"
-    for (const args of [["check"], ["list"], ["accept", "--all"], ["--help"], []]) {
-      const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, "--", ...args], { cwd: dir, encoding: "utf8" })
-      expect({ code: result.status, out: result.stdout, err: result.stderr }, args.join(" ")).toEqual({ code: 2, out: "", err: `${refusal}\n` })
+
+describe("a repository shared across systems", () => {
+  const judged = `import { adapter } from "./adapter.ts"
+const judge = (id, vendor) => ({ id, vendor, run: async (batch) => {
+  const out = {}
+  for (const ask of batch.asks) (out[ask.image] ??= {})[ask.rule] = { answer: "yes", evidence: id + " sees " + ask.rule + " on " + ask.image + " clearly" }
+  return out
+} })
+export default { adapter, heldShare: 0, judges: [judge("cheap", "acme"), judge("gate", "globex")] }
+`
+
+  it("reads gold and answers checked out with CRLF line endings as the same, and rewrites neither", async () => {
+    const dir = project({ "skiair.config.mjs": judged }, exampleDir)
+    expect((await run(dir, "accept", "shapes/button")).code).toBe(0)
+    const files = ["button.gold.json", "button.answers.json"].map((name) => path.join(dir, "skiair", "shapes", name))
+    for (const file of files) {
+      const text = readFileSync(file, "utf8")
+      expect(text).not.toContain("\r")
+      writeFileSync(file, text.replaceAll("\n", "\r\n"))
     }
-    const json = spawnSync(process.execPath, ["--input-type=module", "-e", script, "check", "--json"], { cwd: dir, encoding: "utf8" })
-    expect(json.status).toBe(2)
-    expect(JSON.parse(json.stdout)).toEqual({ error: refusal })
+    const before = files.map((file) => readFileSync(file, "utf8"))
+    expect(await run(dir, "check", "shapes/button")).toMatchObject({ code: 0, out: "2 drawings in 1 units: all same as gold" })
+    expect((await run(dir, "eval", "shapes/button")).code).toBe(0)
+    expect((await run(dir, "accept", "shapes/button")).code).toBe(0)
+    expect(files.map((file) => readFileSync(file, "utf8"))).toEqual(before)
+  })
+
+  it("refuses a unit id holding a backslash, which names another gold file on Windows", async () => {
+    const dir = project({ "skiair.config.mjs": `export default { adapter: { units: () => [{ id: "a\\\\b" }], looks: () => [{ id: "x" }], draw: () => ({ data: 1 }) } }` })
+    const result = await run(dir, "accept", "--all")
+    expect(result.code).toBe(2)
+    expect(result.err).toBe("units() lists the unit a\\b, whose id holds a backslash, which names another gold file on Windows than on Linux and macOS; use / between the parts of an id")
     expect(readdirSync(dir)).not.toContain("skiair")
   })
 })

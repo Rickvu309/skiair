@@ -1,2 +1,4 @@
 .skiair
 out
+*.gold.json.*
+*.answers.json.*

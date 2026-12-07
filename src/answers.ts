@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs"
-import path from "node:path"
 import { SetupError } from "./config.ts"
+import { readText, shownPath } from "./files.ts"
 import { besideGold, updateBeside } from "./gold.ts"
 import type { Digest } from "./digest.ts"
 import type { Answer } from "./types.ts"
@@ -54,7 +53,7 @@ const problemOf = (parsed: unknown, unit: string): string | undefined => {
 
 const bookIn = (file: string, text: string | undefined, unit: string, root: string): Book => {
   if (text === undefined) return { unit, round: 0, answers: {} }
-  const shown = path.relative(root, file) || file
+  const shown = shownPath(root, file) || file
   const fix = `restore it with \`git checkout -- ${shown}\`, or fix it`
   let parsed: unknown
   try {
@@ -73,11 +72,9 @@ const bookIn = (file: string, text: string | undefined, unit: string, root: stri
   return { unit, round: book.round, answers: book.answers }
 }
 
-const readText = (file: string): string | undefined => (existsSync(file) ? readFileSync(file, "utf8") : undefined)
-
 export const readBook = (goldFile: string, unit: string, root: string): Book => {
   const file = answersFile(goldFile)
-  return bookIn(file, readText(file), unit, root)
+  return bookIn(file, readText(root, file), unit, root)
 }
 
 export type Answerer = { readonly id: string; readonly vendor: string; readonly model?: string }
@@ -130,7 +127,7 @@ const merged = (book: Book, fresh: readonly Fresh[], keep?: Keep): Book => {
 export const updateBook = (goldFile: string, unit: string, root: string, next: (book: Book) => Book | undefined): Book => {
   const file = answersFile(goldFile)
   let book: Book = { unit, round: 0, answers: {} }
-  updateBeside(goldFile, file, (before) => {
+  updateBeside(root, goldFile, file, (before) => {
     const old = bookIn(file, before, unit, root)
     const made = next(old)
     book = made ?? old

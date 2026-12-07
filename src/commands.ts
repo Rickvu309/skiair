@@ -1,8 +1,9 @@
 import { execFile } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
+import { shownPath } from "./files.ts"
 import { cachedData, cachedImage } from "./cache.ts"
-import { SetupError, type Project } from "./config.ts"
+import { configName, SetupError, type Project } from "./config.ts"
 import { changes } from "./diff.ts"
 import type { Crew } from "./crew.ts"
 import type { Want } from "./draw.ts"
@@ -59,7 +60,7 @@ export const allUnits = async (project: Project): Promise<readonly Unit[]> => {
   try {
     units = await project.config.adapter.units()
   } catch (error) {
-    throw new SetupError(`the adapter's units() failed: ${error instanceof Error ? error.message : String(error)}; fix it in ${project.file}`)
+    throw new SetupError(`the adapter's units() failed: ${error instanceof Error ? error.message : String(error)}; fix it in ${configName(project)}`)
   }
   const seen = new Set<string>()
   for (const unit of units) {
@@ -176,7 +177,7 @@ export const draw = async (context: Context, options: DrawOptions): Promise<numb
       found.flatMap((result) => [
         columns([[result.unit.id, ...named(result), short(result.digest), result.status, result.error ?? ""]])[0] ?? "",
         ...findingLines(result),
-        ...(written.get(result) ?? []).map((file) => `  wrote ${path.relative(context.cwd, file) || file}`),
+        ...(written.get(result) ?? []).map((file) => `  wrote ${shownPath(context.cwd, file) || file}`),
       ]),
     warnings,
   )
@@ -196,7 +197,7 @@ export const fixLines = (found: readonly Result[], command: (ids: readonly strin
 
 export const strays = (project: Project, all: readonly Unit[]): { file: string; unit: string; results: Result[] }[] =>
   strayGold(project.root, new Set(goldFiles(project.root, project.config.adapter, all, project.config.gold).values()), project.config.gold).map(({ file, gold, error }) => {
-    const shown = path.relative(project.root, file)
+    const shown = shownPath(project.root, file)
     if (gold === undefined) return { file, unit: shown, results: [{ unit: { id: shown }, look: "*", status: "error", findings: [], error: error ?? "", fault: "gold" }] }
     const unit = { id: gold.unit }
     const entries = goldEntries(gold)
@@ -210,7 +211,7 @@ export const strays = (project: Project, all: readonly Unit[]): { file: string; 
   })
 
 export const strayLine = (project: Project, stray: { file: string; unit: string }): string =>
-  `${path.relative(project.root, stray.file)} holds the gold of ${stray.unit}, which units() no longer lists; drop it with: skiair accept ${arg(stray.unit)}`
+  `${shownPath(project.root, stray.file)} holds the gold of ${stray.unit}, which units() no longer lists; drop it with: skiair accept ${arg(stray.unit)}`
 
 const narrowing = (only: Only): string =>
   `${only.look === undefined ? "" : ` --look ${arg(only.look)}`}${only.case === undefined ? "" : ` --case ${arg(only.case)}`}`
@@ -253,7 +254,7 @@ const goldOutsideGlobs = (project: Project): Promise<string[]> =>
   new Promise((done) => {
     execFile("git", ["grep", "-l", "-F", `"skiair": "${goldMarker}"`, "--", "*.json"], { cwd: project.root, encoding: "utf8" }, (error, stdout) => {
       const globs = project.config.gold ?? defaultGold
-      done(error === null ? stdout.split("\n").filter((file) => file !== "" && !globs.some((glob) => path.matchesGlob(file, glob))) : [])
+      done(error === null ? stdout.split("\n").filter((file) => file !== "" && !globs.some((glob) => path.posix.matchesGlob(file, glob))) : [])
     })
   })
 
@@ -317,7 +318,6 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
 export type ShowOptions = Only & { readonly unit: string | undefined; readonly out?: string }
 
 const showLines = (
-  context: Context,
   result: Result,
   diff: ReturnType<typeof changes> | undefined,
   written: readonly string[],
@@ -332,7 +332,7 @@ const showLines = (
     case "gone":
       return [`${head}  gone, the gold has a look the adapter no longer draws; drop it with: skiair accept ${id}`]
     case "error":
-      return [`${head}  error: ${result.error ?? ""}`, `fix the ${result.fault === "gold" ? "gold file" : "adapter"}, then run: skiair show ${id}`]
+      return [`${head}  error: ${result.error ?? ""}`, ...(result.fault === "lock" ? [] : [`fix the ${result.fault === "gold" ? "gold file" : "adapter"}, then run: skiair show ${id}`])]
     case "changed":
       break
   }
@@ -341,7 +341,7 @@ const showLines = (
     return [
       ...lines,
       ...written,
-      `  the gold drawing is not in ${path.join(context.project.root, ".skiair", "cache")}; to cache it, check out the commit that accepted it and run: skiair draw ${id}`,
+      `  the gold drawing is not in .skiair/cache; to cache it, check out the commit that accepted it and run: skiair draw ${id}`,
     ]
   }
   return [
@@ -389,7 +389,7 @@ export const show = async (context: Context, options: ShowOptions): Promise<numb
     })),
     () =>
       reports.flatMap(({ result, diff, files, notes }) => [
-        ...showLines(context, result, diff, [...files.map((file) => `  wrote ${file}`), ...notes]),
+        ...showLines(result, diff, [...files.map((file) => `  wrote ${file}`), ...notes]),
       ]),
     warnings,
   )

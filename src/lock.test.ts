@@ -38,7 +38,7 @@ describe("the gold lock", () => {
     const script = path.join(dir, "contender.mjs")
     writeFileSync(script, contender)
     const file = path.join(dir, "u.gold.json")
-    const dead = spawnSync("true").pid
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
     const shared = new SharedArrayBuffer(16)
     const state = new Int32Array(shared)
     const contenders = 6
@@ -67,7 +67,7 @@ parentPort.postMessage("waiting")
 lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => parentPort.postMessage(Date.now()))
 `,
     )
-    const dead = spawnSync("true").pid
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid
     writeFileSync(path.join(dir, "u.gold.json.lock"), `elsewhere.example ${String(dead)} 7f3c`)
     const worker = new Worker(script)
     const messages: unknown[] = []
@@ -75,7 +75,7 @@ lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => parentPort.post
     while (messages.length === 0) await new Promise((done) => setTimeout(done, 5))
     await new Promise((done) => setTimeout(done, 300))
     const removed = Date.now()
-    rmSync(path.join(dir, "u.gold.json.lock"))
+    rmSync(path.join(dir, "u.gold.json.lock"), { maxRetries: 50, retryDelay: 10 })
     expect(await got).toBeGreaterThanOrEqual(removed)
     await worker.terminate()
   })
@@ -127,10 +127,10 @@ describe("a lock whose holder skiair cannot see", () => {
     expect(got.entered, waited.stdout + waited.stderr).toBeGreaterThanOrEqual(Number(readFileSync(`${file}.done`, "utf8")))
   })
 
-  it("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
+  it.skipIf(process.platform === "win32")("is taken over on macOS, which gives no pid namespace, when no process on this host has the holder's pid", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
     const file = path.join(dir, "u.gold.json")
-    writeFileSync(path.join(dir, "holder.mjs"), holder(file, 1500, "darwin"))
+    writeFileSync(path.join(dir, "holder.mjs"), holder(file, 5000, "darwin"))
     writeFileSync(path.join(dir, "waiter.mjs"), waiter(file, "darwin"))
     const held = spawn(process.execPath, [path.join(dir, "holder.mjs")], { stdio: "inherit" })
     const ended = new Promise((resolve) => held.on("exit", resolve))
@@ -168,7 +168,7 @@ describe("a lock whose holder skiair cannot see", () => {
     const waited = spawnSync(process.execPath, [path.join(dir, "waiter.mjs")], { encoding: "utf8" })
     expect(JSON.parse(waited.stdout.trim())).toHaveProperty("entered")
     expect(Date.now() - started).toBeLessThan(5000)
-    for (const text of [earlier({}), earlier({ machine: "0".repeat(32) })]) {
+    for (const text of [earlier({}), earlier({ machine: "0".repeat(32) }), earlier({ machine, boot: "" }), earlier({ machine, boot: "not a boot id" })]) {
       writeFileSync(`${file}.lock`, text)
       const waiting = spawn(process.execPath, [path.join(dir, "waiter.mjs")], { stdio: ["ignore", "pipe", "inherit"] })
       let out = ""
@@ -181,4 +181,20 @@ describe("a lock whose holder skiair cannot see", () => {
       expect((JSON.parse(out.trim()) as { entered: number }).entered, text).toBeGreaterThanOrEqual(removed)
     }
   })
+
+  it.runIf(process.platform === "linux")("waits 30 s on a lock of this machine whose boot field is no boot id, then fails naming the lock", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "skiair-lock-"))
+    const file = path.join(dir, "u.gold.json")
+    writeFileSync(path.join(dir, "waiter.mjs"), waiter(file))
+    const machine = readFileSync("/etc/machine-id", "utf8").trim()
+    writeFileSync(`${file}.lock`, JSON.stringify({ host: hostname(), pid: process.pid, holding: "no boot id", platform: "linux", boot: "", machine, ns: readlinkSync("/proc/self/ns/pid"), start: "1" }))
+    const waiting = spawn(process.execPath, [path.join(dir, "waiter.mjs")], { stdio: ["ignore", "pipe", "inherit"] })
+    let out = ""
+    waiting.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")))
+    await new Promise((resolve) => waiting.on("exit", resolve))
+    const got = JSON.parse(out.trim()) as { failed: string; after: number }
+    expect(got.after).toBeGreaterThanOrEqual(30_000)
+    expect(got.failed).toContain(`delete ${file}.lock`)
+    expect(existsSync(`${file}.lock`)).toBe(true)
+  }, 60_000)
 })
