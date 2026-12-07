@@ -215,7 +215,7 @@ const pause = new Int32Array(new SharedArrayBuffer(4))
 const lockOf = (root: string, gold: string, kind: string): string =>
   path.join(storeOf(root, "locks"), `${createHash("sha256").update(shownPath(root, gold).toLowerCase()).digest("hex").slice(0, 32)}.${kind}`)
 
-const named = (root: string, gold: string, lock: string): string => `the lock of ${shownPath(root, gold)}, ${shownPath(root, lock)},`
+const named = (what: string, root: string, gold: string, lock: string): string => `the ${what} of ${shownPath(root, gold)}, ${shownPath(root, lock)},`
 
 export const lockGold = <T>(root: string, file: string, work: () => T): T => {
   const lock = lockOf(root, file, "lock")
@@ -224,7 +224,7 @@ export const lockGold = <T>(root: string, file: string, work: () => T): T => {
   while (take(root, lock, me) !== true) {
     if (Date.now() - since > lockSeconds * 1000) {
       throw new LockError(
-        `${named(root, file, lock)} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${shownPath(root, lock)} and run the command again`,
+        `${named("lock", root, file, lock)} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${shownPath(root, lock)} and run the command again`,
       )
     }
     Atomics.wait(pause, 0, 0, 5)
@@ -244,7 +244,7 @@ const takeWaiting = async (root: string, gold: string, lock: string, me: string)
     unknownSince = state === "unknown" ? (unknownSince ?? Date.now()) : undefined
     if (unknownSince !== undefined && Date.now() - unknownSince > lockSeconds * 1000) {
       throw new LockError(
-        `${named(root, gold, lock).replace("the lock of", "the judging lock of")} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s, and skiair cannot check that it still runs; when no skiair is judging there, delete ${shownPath(root, lock)} and run the command again`,
+        `${named("judging lock", root, gold, lock)} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s, and skiair cannot check that it still runs; when no skiair is judging there, delete ${shownPath(root, lock)} and run the command again`,
       )
     }
     await new Promise((resolve) => setTimeout(resolve, 50))

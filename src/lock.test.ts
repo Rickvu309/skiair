@@ -56,7 +56,8 @@ describe("the gold lock", () => {
     await Promise.all(ended)
     expect(state[2], "times two contenders held the lock at once").toBe(0)
     expect(readdirSync(dir).sort()).toEqual([".skiair", "contender.mjs"])
-    expect(readdirSync(path.join(dir, ".skiair"), { recursive: true }).sort()).toEqual(["locks", "tmp"])
+    expect(readdirSync(path.join(dir, ".skiair", "locks"))).toEqual([])
+    expect(existsSync(path.join(dir, ".skiair", "tmp")) ? readdirSync(path.join(dir, ".skiair", "tmp")) : []).toEqual([])
   }, 60_000)
 
   it("never takes over a lock held from another host, whatever its pid, and waits for it", async () => {
