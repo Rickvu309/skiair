@@ -101,28 +101,23 @@ describe("the gold's judge round", () => {
 })
 
 describe("files skiair keeps beside gold for a moment", () => {
-  it("clears a temporary file whose writer is gone on a later start, and keeps a live writer's and a fresh one", () => {
+  it("are never removed by a later command, whoever wrote them: skiair deletes only the temporary it just wrote", () => {
     const dir = project({}, exampleDir)
     expect(node(dir, "accept", "--all", "--by", "start").code).toBe(0)
     label(dir, "Save it now")
     const shapes = path.join(dir, "skiair", "shapes")
     const gone = spawnSync(process.execPath, ["-e", ""]).pid ?? 0
     const old = new Date(Date.now() - 60_000)
-    const left = path.join(shapes, `button.gold.json.${String(gone)}.0.0.tmp`)
-    const live = path.join(shapes, `button.gold.json.${String(process.pid)}.0.0.tmp`)
-    const fresh = path.join(shapes, `button.answers.json.${String(gone)}.0.1.tmp`)
-    const mine = path.join(shapes, `notes.${String(gone)}.0.0.tmp`)
-    for (const file of [left, live, fresh, mine]) writeFileSync(file, "{")
-    for (const file of [left, live, mine]) utimesSync(file, old, old)
-    const result = node(dir, "accept", "shapes/button", "--by", "next")
-    expect(result.code, result.out + result.err).toBe(0)
-    expect(readdirSync(shapes).filter((name) => name.endsWith(".tmp")).sort()).toEqual([path.basename(fresh), path.basename(live), path.basename(mine)].sort())
-    const later = path.join(shapes, `button.answers.json.${String(gone)}.0.2.tmp`)
-    writeFileSync(later, "{")
-    utimesSync(later, old, old)
-    const unchanged = node(dir, "accept", "shapes/button", "--by", "next")
-    expect(unchanged.code, unchanged.out + unchanged.err).toBe(0)
-    expect(readdirSync(shapes)).not.toContain(path.basename(later))
+    const names = [`button.gold.json.${String(gone)}.0.0.tmp`, `button.answers.json.${String(gone)}.0.1.tmp`, `notes.json.${String(gone)}.0.0.tmp`, `settings.json.lock.${String(gone)}.1.2.tmp`]
+    for (const name of names) {
+      writeFileSync(path.join(shapes, name), "{")
+      utimesSync(path.join(shapes, name), old, old)
+    }
+    const accepted = node(dir, "accept", "shapes/button", "--by", "next")
+    expect(accepted.code, accepted.out + accepted.err).toBe(0)
+    const again = node(dir, "accept", "shapes/button", "--by", "next")
+    expect(again.code, again.out + again.err).toBe(0)
+    expect(readdirSync(shapes).filter((name) => name.endsWith(".tmp")).sort()).toEqual([...names].sort())
   })
 
   it("ignored by the example's two .gitignore lines, so git add -A stages none while a lock is held", () => {
@@ -141,7 +136,7 @@ describe("files skiair keeps beside gold for a moment", () => {
 const judge = (id, vendor, loop) => ({ id, vendor, loop, run: async (batch) => { const out = {}; for (const ask of batch.asks) (out[ask.image] ??= {})[ask.rule] = { answer: "yes", evidence: id + " sees " + ask.rule + " on " + ask.image + " clearly" }; return out } })
 export default { adapter, heldShare: 0, judges: [judge("a", "acme", true), judge("b", "globex", false)] }
 `
-    const notice = /^warning: git does not ignore the lock and temporary files skiair keeps beside gold.*\*\.json\.\*lock\*  \*\.json\.\*\.tmp$/m
+    const notice = /^warning: git does not ignore the lock and temporary files skiair keeps beside gold.*\*\.gold\.json\.\*  \*\.answers\.json\.\*$/m
     const plain = project({ ".gitignore": ".skiair\n", "skiair.config.mjs": judged }, exampleDir)
     const accepted = node(plain, "accept", "--all")
     expect(accepted.code, accepted.out + accepted.err).toBe(0)

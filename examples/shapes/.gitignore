@@ -1,4 +1,4 @@
 .skiair
 out
-*.json.*lock*
-*.json.*.tmp
+*.gold.json.*
+*.answers.json.*

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process"
 import { globSync } from "node:fs"
 import path from "node:path"
 import { SetupError } from "./config.ts"
-import { create, readText, realPath, remove, replace, sameText, shownPath, sweep } from "./files.ts"
+import { create, readText, realPath, remove, replace, sameText, shownPath } from "./files.ts"
 import { lockGold } from "./lock.ts"
 import { isRecord } from "./diff.ts"
 import type { Digest } from "./digest.ts"
@@ -29,11 +29,11 @@ export const goldFile = (root: string, adapter: Adapter, unit: Unit): string =>
 
 export const defaultGold: readonly string[] = ["skiair/**/*.gold.json"]
 
-export const ignorePatterns = ["*.json.*lock*", "*.json.*.tmp"] as const
+export const ignorePatterns = ["*.gold.json.*", "*.answers.json.*"] as const
 
 export const unignored = (root: string, gold: string): string | undefined =>
   spawnSync("git", ["check-ignore", "-q", "--", `${gold}.lock`], { cwd: root, stdio: "ignore" }).status === 1
-    ? `git does not ignore the lock and temporary files skiair keeps beside gold for a moment, so \`git add -A\` can stage one; add these two lines to .gitignore: ${ignorePatterns.join("  ")}`
+    ? `git does not ignore the lock and temporary files skiair keeps beside gold for a moment, so \`git add -A\` can stage one; add these two lines to .gitignore: ${(gold.endsWith(".gold.json") ? ignorePatterns : [`${path.basename(gold)}.*`, ignorePatterns[1]]).join("  ")}`
     : undefined
 
 const known = new WeakMap<readonly Unit[], Map<string, string>>()
@@ -184,7 +184,6 @@ export const besideGold = (gold: string, kind: string): string => `${gold.endsWi
 
 
 export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean => {
-  sweep(path.dirname(file))
   return lockGold(gold, () => {
     const before = readText(root, file)
     const text = next(before)
@@ -212,7 +211,6 @@ const merged = (unit: string, gold: Gold | undefined, verdicts: readonly Verdict
 }
 
 export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
-  sweep(path.dirname(file))
   const next = (): { readonly text: string; readonly existed: boolean } | undefined => {
     const before = readText(root, file)
     const text = goldText(merged(unit, before === undefined ? undefined : goldIn(file, before, unit, root), verdicts, by, at, accepted))

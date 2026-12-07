@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -173,8 +173,6 @@ describe("a process killed at each write", () => {
       const shapes = path.join(dir, "skiair", "shapes")
       const left = readdirSync(shapes).filter((name) => !name.endsWith(".json"))
       expect(left.filter((name) => !/\.json\.(?:(?:judging\.)?lock|(?:lock\.)?\d+\.\d+\.\d+\.tmp)$/.test(name)), when).toEqual([])
-      const old = new Date(Date.now() - 60_000)
-      for (const name of left) utimesSync(path.join(shapes, name), old, old)
       const started = Date.now()
       const again = node(dir, "accept", button, "--by", "Ben")
       expect(again.code, `${when}: ${again.out} ${again.err}`).toBe(0)
@@ -182,7 +180,6 @@ describe("a process killed at each write", () => {
       const gold = JSON.parse(readFileSync(path.join(dir, "skiair", "shapes", "button.gold.json"), "utf8")) as { looks: Record<string, { by: string }> }
       expect([gold.looks["light"]?.by, gold.looks["dark"]?.by], when).toEqual(["Ben", "Ben"])
       expect((await run(dir, "check", button)).code, when).toBe(0)
-      expect(readdirSync(shapes).filter((name) => name.endsWith(".tmp")), `${when}: temporary files left beside gold after the next accept`).toEqual([])
     }
     expect(killed, "runs that were killed").toBeGreaterThanOrEqual(points.length - 2)
   }, 300_000)

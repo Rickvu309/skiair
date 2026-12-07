@@ -1,5 +1,4 @@
-import path from "node:path"
-import { shownPath, sweep } from "./files.ts"
+import { shownPath } from "./files.ts"
 import { updateBook, type Book } from "./answers.ts"
 import { ruleKey } from "./shown.ts"
 import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
@@ -193,7 +192,6 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   const recorded: string[] = []
   let files = 0
   for (const plan of plans) {
-    sweep(path.dirname(plan.file))
     const refused = refusedIds.includes(plan.unit.id)
     if (refused && by === undefined) continue
     const errors = plan.cheap.all.filter((result) => result.status === "error")
