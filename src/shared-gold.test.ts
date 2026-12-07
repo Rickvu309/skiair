@@ -117,6 +117,12 @@ describe("files skiair keeps beside gold for a moment", () => {
     const result = node(dir, "accept", "shapes/button", "--by", "next")
     expect(result.code, result.out + result.err).toBe(0)
     expect(readdirSync(shapes).filter((name) => name.endsWith(".tmp")).sort()).toEqual([path.basename(fresh), path.basename(live), path.basename(mine)].sort())
+    const later = path.join(shapes, `button.answers.json.${String(gone)}.0.2.tmp`)
+    writeFileSync(later, "{")
+    utimesSync(later, old, old)
+    const unchanged = node(dir, "accept", "shapes/button", "--by", "next")
+    expect(unchanged.code, unchanged.out + unchanged.err).toBe(0)
+    expect(readdirSync(shapes)).not.toContain(path.basename(later))
   })
 
   it("ignored by the example's two .gitignore lines, so git add -A stages none while a lock is held", () => {

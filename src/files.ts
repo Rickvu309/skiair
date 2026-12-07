@@ -41,7 +41,7 @@ const alive = (pid: number): boolean => {
 
 const swept = new Map<string, number>()
 
-const sweep = (dir: string): void => {
+export const sweep = (dir: string): void => {
   if (Date.now() - (swept.get(dir) ?? -Infinity) < leftoverAfter) return
   swept.set(dir, Date.now())
   let names: string[]
