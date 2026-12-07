@@ -1,0 +1,5 @@
+{
+  "job": "A short filter or tag a person can pick.",
+  "rules": [{ "id": "label-reads", "rule": "Can the label be read at a glance against the fill?" }],
+  "measures": [{ "id": "label-room", "what": "Room left beside the label inside the padding", "min": 0, "unit": "px" }]
+}

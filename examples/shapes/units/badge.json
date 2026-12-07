@@ -1,0 +1,11 @@
+{
+  "kind": "component",
+  "label": "New",
+  "width": 56,
+  "height": 24,
+  "radius": 12,
+  "looks": {
+    "light": { "page": "#ffffff", "fill": "#dcfce7", "text": "#166534" },
+    "dark": { "page": "#0b1120", "fill": "#14532d", "text": "#bbf7d0" }
+  }
+}

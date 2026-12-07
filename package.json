@@ -1,0 +1,57 @@
+{
+  "name": "skiair",
+  "version": "0.2.0",
+  "description": "A picture of any unit in seconds, for the agent that builds it: same, good, better. After Skia Gold.",
+  "keywords": [
+    "skia gold",
+    "visual regression",
+    "golden files",
+    "snapshot",
+    "agents",
+    "design systems",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Rickvu309/skiair.git"
+  },
+  "homepage": "https://github.com/Rickvu309/skiair#readme",
+  "bugs": {
+    "url": "https://github.com/Rickvu309/skiair/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "skiair": "bin/skiair.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "dist",
+    "!dist/**/*.test.*",
+    "!dist/fixture.*",
+    "!dist/tsconfig.tsbuildinfo",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b && tsc -p examples/tsconfig.json",
+    "test": "vitest run src",
+    "prepack": "rm -rf dist && tsc -p tsconfig.release.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.0"
+  }
+}

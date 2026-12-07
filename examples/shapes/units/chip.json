@@ -1,0 +1,11 @@
+{
+  "kind": "component",
+  "label": "Revenue",
+  "width": 96,
+  "height": 28,
+  "radius": 6,
+  "looks": {
+    "light": { "page": "#ffffff", "fill": "#f1f5f9", "text": "#0f172a" },
+    "dark": { "page": "#0b1120", "fill": "#1e293b", "text": "#e2e8f0" }
+  }
+}

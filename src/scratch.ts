@@ -1,0 +1,116 @@
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs"
+import { hostname } from "node:os"
+import path from "node:path"
+
+export const git = (cwd: string, args: readonly string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
+
+export const host = createHash("sha256").update(hostname()).digest("hex").slice(0, 8)
+const scratchName = /^skiair-base-([0-9a-f]{8})-(\d+)-/
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: string }).code !== "ESRCH"
+  }
+}
+
+export const removeScratch = (top: string, dir: string): void => {
+  try {
+    git(top, ["worktree", "remove", "--force", dir])
+  } catch {
+    rmSync(dir, { recursive: true, force: true })
+    try {
+      git(top, ["worktree", "prune"])
+    } catch {
+      return
+    }
+  }
+}
+
+export const leftoverScratches = (top: string): string[] =>
+  git(top, ["worktree", "list", "--porcelain"])
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length))
+    .filter((dir) => {
+      const match = scratchName.exec(path.basename(dir))
+      return match !== null && match[1] === host && !alive(Number(match[2]))
+    })
+
+
+const outside = (relative: string): boolean => relative === "" || relative.startsWith("..") || path.isAbsolute(relative)
+
+export type Copy = { readonly at: string; readonly name: string; readonly folder: string }
+
+const linkEntry = (top: string, scratch: string, source: string, target: string, workspaces: ReadonlyMap<string, string>, name: string): Copy | undefined => {
+  let real: string
+  try {
+    real = realpathSync(source)
+  } catch {
+    symlinkSync(source, target)
+    return undefined
+  }
+  const relative = path.relative(top, real)
+  const workspace = !outside(relative) && !relative.split(path.sep).includes("node_modules")
+  symlinkSync(workspace ? path.join(scratch, relative) : source, target)
+  const folder = workspaces.get(name)
+  return folder !== undefined && !workspace ? { at: path.relative(top, source), name, folder } : undefined
+}
+
+const mirrorModules = (top: string, scratch: string, from: string, into: string, workspaces: ReadonlyMap<string, string>): Copy[] => {
+  const copies: (Copy | undefined)[] = []
+  mkdirSync(into, { recursive: true })
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name)
+    const target = path.join(into, entry.name)
+    if (existsSync(target)) continue
+    if (entry.name.startsWith("@") && entry.isDirectory()) {
+      mkdirSync(target)
+      for (const inner of readdirSync(source)) copies.push(linkEntry(top, scratch, path.join(source, inner), path.join(target, inner), workspaces, `${entry.name}/${inner}`))
+    } else copies.push(linkEntry(top, scratch, source, target, workspaces, entry.name))
+  }
+  return copies.filter((copy) => copy !== undefined)
+}
+
+const packageFolders = (top: string, sha: string): string[] =>
+  git(top, ["ls-tree", "-r", "--name-only", sha])
+    .split("\n")
+    .filter((file) => /(^|\/)package\.json$/.test(file) && !file.split("/").includes("node_modules"))
+    .map((file) => path.dirname(file))
+
+const workspaceNames = (scratch: string, folders: readonly string[]): Map<string, string> => {
+  const names = new Map<string, string>()
+  for (const folder of folders) {
+    try {
+      const name: unknown = (JSON.parse(readFileSync(path.join(scratch, folder, "package.json"), "utf8")) as { name?: unknown }).name
+      if (typeof name === "string" && name !== "") names.set(name, folder)
+    } catch {
+      continue
+    }
+  }
+  return names
+}
+
+export const linkModules = (top: string, scratch: string, root: string, sha: string): Copy[] => {
+  const packages = packageFolders(top, sha)
+  const workspaces = workspaceNames(scratch, packages)
+  const folders = new Set([".", path.relative(top, root) || ".", ...packages])
+  const copies: Copy[] = []
+  for (const folder of folders) {
+    const modules = path.join(top, folder, "node_modules")
+    if (existsSync(modules) && existsSync(path.join(scratch, folder))) copies.push(...mirrorModules(top, scratch, modules, path.join(scratch, folder, "node_modules"), workspaces))
+  }
+  return copies
+}
+
+export const scratchFolder = (top: string, scratch: string, root: string, here: string): string => {
+  const inside = path.relative(realpathSync(top), realpathSync(here))
+  const folder = inside === "" ? scratch : outside(inside) ? path.join(scratch, path.relative(top, root)) : path.join(scratch, inside)
+  mkdirSync(folder, { recursive: true })
+  return folder
+}
+

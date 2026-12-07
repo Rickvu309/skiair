@@ -1,0 +1,13 @@
+{
+  "job": "The one action a person takes on a form, such as saving it.",
+  "rules": [
+    { "id": "label-reads", "rule": "Can the label be read at a glance against the fill?" },
+    { "id": "main-action", "rule": "Does the button read as the main action, stronger than anything beside it?" },
+    { "id": "dark-edge", "rule": "Does the button's edge stay visible against the page around it?", "when": "the page around the button is dark" },
+    { "id": "label-fits", "rule": "Does the label fit inside the button with room on both sides?", "settledBy": "label-room" }
+  ],
+  "measures": [
+    { "id": "label-room", "what": "Room left beside the label inside the padding", "min": 8, "unit": "px" },
+    { "id": "corners", "what": "Radius of each corner", "min": 4, "max": 12, "unit": "px" }
+  ]
+}

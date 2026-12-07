@@ -1,0 +1,189 @@
+import { createHash, randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs"
+import { hostname } from "node:os"
+import path from "node:path"
+import { create } from "./files.ts"
+
+export class LockError extends Error {}
+
+type Holder = {
+  readonly host: string
+  readonly pid: number
+  readonly holding: string
+  readonly platform: string
+  readonly boot?: string
+  readonly machine?: string
+  readonly ns?: string
+  readonly start?: string
+}
+
+type State = "alive" | "gone" | "unknown"
+
+const codeOf = (error: unknown): string | undefined => (error as { code?: string }).code
+
+const started = (pid: number | "self"): string | "gone" | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+  } catch (error) {
+    return codeOf(error) === "ENOENT" ? "gone" : undefined
+  }
+}
+
+const machineId = (): Pick<Holder, "machine"> => {
+  try {
+    const id = readFileSync("/etc/machine-id", "utf8").trim()
+    return id === "" ? {} : { machine: id }
+  } catch {
+    return {}
+  }
+}
+
+const linux = (): Pick<Holder, "boot" | "machine" | "ns" | "start"> => {
+  try {
+    const start = started("self")
+    if (start === undefined || start === "gone") return {}
+    return { boot: readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), ...machineId(), ns: readlinkSync("/proc/self/ns/pid"), start }
+  } catch {
+    return {}
+  }
+}
+
+let self: Omit<Holder, "holding"> | undefined
+
+const selfOf = (): Omit<Holder, "holding"> =>
+  (self ??= { host: hostname(), pid: process.pid, platform: process.platform, ...(process.platform === "linux" ? linux() : {}) })
+
+const parsed = (text: string): Holder | undefined => {
+  try {
+    const value = JSON.parse(text) as Partial<Holder> | null
+    if (typeof value?.host !== "string" || !Number.isInteger(value.pid) || (value.pid as number) <= 0 || typeof value.holding !== "string" || typeof value.platform !== "string") return undefined
+    return value as Holder
+  } catch {
+    return undefined
+  }
+}
+
+const olderFormat = /^(?:\S+ )?\d+ \S+$/
+
+const unreadableFor = 1000
+
+const stateOf = (text: string, lock: string): State => {
+  const holder = parsed(text)
+  if (holder === undefined) {
+    if (olderFormat.test(text)) return "unknown"
+    try {
+      return Date.now() - statSync(lock).mtimeMs > unreadableFor ? "gone" : "alive"
+    } catch {
+      return "alive"
+    }
+  }
+  const me = selfOf()
+  if (holder.host !== me.host || holder.platform !== me.platform) return "unknown"
+  if (me.platform === "linux") {
+    if (me.machine !== undefined && holder.machine === me.machine && me.boot !== undefined && typeof holder.boot === "string" && holder.boot !== me.boot) return "gone"
+    if (me.boot === undefined || me.ns === undefined || holder.boot !== me.boot || holder.ns !== me.ns || holder.start === undefined) return "unknown"
+    const start = started(holder.pid)
+    if (start === undefined) return "unknown"
+    return start === holder.start ? "alive" : "gone"
+  }
+  try {
+    process.kill(holder.pid, 0)
+    return "alive"
+  } catch (error) {
+    return codeOf(error) === "ESRCH" ? "gone" : "alive"
+  }
+}
+
+const readLock = (lock: string): string | undefined => {
+  try {
+    return readFileSync(lock, "utf8")
+  } catch (error) {
+    if (codeOf(error) === "ENOENT") return undefined
+    throw error
+  }
+}
+
+const takeLock = (lock: string, me: string): true | Exclude<State, "gone"> => {
+  for (;;) {
+    if (create(lock, me)) return true
+    const seen = readLock(lock)
+    if (seen === undefined) continue
+    const state = stateOf(seen, lock)
+    if (state !== "gone") return state
+    const reap = `${lock}.reap-${createHash("sha256").update(seen).digest("hex").slice(0, 16)}`
+    if (takeLock(reap, me) !== true) return "alive"
+    try {
+      if (readLock(lock) === seen) rmSync(lock, { force: true })
+    } finally {
+      rmSync(reap, { force: true })
+    }
+  }
+}
+
+const holding = (): string => JSON.stringify({ ...selfOf(), holding: randomUUID() })
+
+const heldBy = (lock: string): string => {
+  const text = readLock(lock) ?? ""
+  const holder = parsed(text)
+  if (holder !== undefined) return `skiair on ${holder.host}, pid ${String(holder.pid)},`
+  const [host, pid] = olderFormat.test(text) ? (text.split(" ").length === 3 ? text.split(" ") : ["this host", text.split(" ")[0]]) : []
+  return host === undefined ? "a file skiair cannot read" : `an older skiair on ${host}, pid ${pid ?? ""},`
+}
+
+export const lockSeconds = 30
+
+const pause = new Int32Array(new SharedArrayBuffer(4))
+
+export const lockGold = <T>(file: string, work: () => T): T => {
+  const lock = `${file}.lock`
+  const me = holding()
+  mkdirSync(path.dirname(file), { recursive: true })
+  const since = Date.now()
+  while (takeLock(lock, me) !== true) {
+    if (Date.now() - since > lockSeconds * 1000) {
+      throw new LockError(
+        `${lock} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${lock} and run the command again`,
+      )
+    }
+    Atomics.wait(pause, 0, 0, 5)
+  }
+  try {
+    return work()
+  } finally {
+    if (readLock(lock) === me) rmSync(lock, { force: true })
+  }
+}
+
+const judgeLock = (gold: string): string => `${gold}.judging.lock`
+
+const takeWaiting = async (lock: string, me: string): Promise<void> => {
+  let unknownSince: number | undefined
+  for (;;) {
+    const state = takeLock(lock, me)
+    if (state === true) return
+    unknownSince = state === "unknown" ? (unknownSince ?? Date.now()) : undefined
+    if (unknownSince !== undefined && Date.now() - unknownSince > lockSeconds * 1000) {
+      throw new LockError(
+        `${lock} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s, and skiair cannot check that it still runs; when no skiair is judging there, delete ${lock} and run the command again`,
+      )
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+export const whileJudging = async <T>(golds: readonly string[], work: () => Promise<T>): Promise<T> => {
+  const locks = [...new Set(golds.map(judgeLock))].sort()
+  const me = holding()
+  const taken: string[] = []
+  try {
+    for (const lock of locks) {
+      mkdirSync(path.dirname(lock), { recursive: true })
+      await takeWaiting(lock, me)
+      taken.push(lock)
+    }
+    return await work()
+  } finally {
+    for (const lock of taken) if (readLock(lock) === me) rmSync(lock, { force: true })
+  }
+}

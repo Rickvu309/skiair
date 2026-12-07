@@ -1,0 +1,23 @@
+import type { Stored } from "./answers.ts"
+import type { Judge } from "./types.ts"
+
+export type PairState = "pass" | "provisional" | "split" | "no" | "unanswered"
+
+export type Given = { readonly judge: string; readonly vendor: string; readonly answer?: Stored }
+
+export const pairState = (given: readonly Given[], minVendors: number): PairState => {
+  const answered = given.flatMap((each) => (each.answer === undefined ? [] : [{ ...each, answer: each.answer }]))
+  const kinds = new Set(answered.map((each) => each.answer.answer))
+  if (kinds.size > 1) return "split"
+  if (kinds.has("no")) return "no"
+  if (answered.length < given.length) return "unanswered"
+  return new Set(answered.map((each) => each.vendor)).size >= minVendors ? "pass" : "provisional"
+}
+
+export const failing = (state: PairState): boolean => state === "split" || state === "no" || state === "unanswered"
+
+export const givenBy = (judges: readonly Judge[], answerOf: (judge: Judge) => Stored | undefined): Given[] =>
+  judges.map((judge) => {
+    const answer = answerOf(judge)
+    return { judge: judge.id, vendor: judge.vendor, ...(answer === undefined ? {} : { answer }) }
+  })

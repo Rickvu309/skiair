@@ -1,0 +1,11 @@
+{
+  "kind": "component",
+  "label": "Save changes",
+  "width": 160,
+  "height": 40,
+  "radius": 8,
+  "looks": {
+    "light": { "page": "#ffffff", "fill": "#2563eb", "text": "#ffffff" },
+    "dark": { "page": "#0b1120", "fill": "#3b82f6", "text": "#0b1120" }
+  }
+}

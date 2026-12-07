@@ -1,0 +1,251 @@
+import path from "node:path"
+import { updateBook, type Book } from "./answers.ts"
+import { ruleKey } from "./shown.ts"
+import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
+import { SetupError } from "./config.ts"
+import { cheapPass, count, failedLines } from "./eval.ts"
+import { acceptGold, dropGold, goldFile, LockError, readGold, today, type Accepted, type Overridden, type Verdict } from "./gold.ts"
+import { booksOf, canPass, judgesOf, judgeUnits, type Judged, type Pair, type Ready } from "./judging.ts"
+import { heldRules, heldShareOf } from "./held.ts"
+import { roundBudget, roundsUsed } from "./rounds.ts"
+import type { Result } from "./run.ts"
+import { changedScope, matches, selectUnits } from "./select.ts"
+import { breakText, cardDigest, type Cheap } from "./stages.ts"
+import type { Judge, Unit } from "./types.ts"
+
+export type AcceptOptions = {
+  readonly units: readonly string[]
+  readonly all: boolean
+  readonly changed?: boolean
+  readonly base?: string
+  readonly look?: string
+  readonly case?: string
+  readonly by?: string
+  readonly images: boolean
+}
+
+export type Reason = Overridden & { readonly unit: string }
+
+export const reservedBy = new Set(["judges", "no judge"])
+
+const where = (result: { look: string; case?: string }) => ({ look: result.look, ...(result.case === undefined ? {} : { case: result.case }) })
+
+const cheapReasons = (cheap: Extract<Cheap, { status: "failed" }>): Reason[] => {
+  const reason = cheap.stage === "findings" ? "finding" : cheap.stage === "measures" ? "measure" : cheap.stage
+  return [
+    ...cheap.problems.map((detail) => ({ unit: cheap.unit.id, reason, detail })),
+    ...cheap.looks.flatMap((look) =>
+      [
+        ...(look.error === undefined ? [] : [look.error]),
+        ...(look.findings ?? []).map((finding) => `${finding.code}  ${finding.message}`),
+        ...(look.breaks ?? []).map(breakText),
+      ].map((detail) => ({ unit: cheap.unit.id, reason, ...where(look), detail })),
+    ),
+  ]
+}
+
+const reasonOfState = { no: "no", split: "split", provisional: "one vendor", unanswered: "unanswered" } as const
+
+const pairDetail = (pair: Pair): string =>
+  `${pair.rule}: ${pair.answers.map((given) => (given.answer === undefined ? `${given.judge} no answer` : `${given.judge} (${given.vendor}) ${given.answer.answer}`)).join(", ")}${pair.answers
+    .filter((given) => given.answer?.answer === "no")
+    .slice(0, 1)
+    .map((given) => `; "${given.answer?.evidence ?? ""}"`)
+    .join("")}`
+
+const pairReasons = (pairs: readonly Pair[], hidden: (pair: Pair) => ReadonlySet<string> | undefined): Reason[] =>
+  pairs.flatMap((pair) => {
+    if (pair.state === "pass") return []
+    const loop = hidden(pair)
+    if (loop === undefined) return [{ unit: pair.unit, reason: reasonOfState[pair.state], ...where(pair), detail: pairDetail(pair) }]
+    return [{ unit: pair.unit, reason: "held", ...where(pair), detail: pairDetail({ ...pair, answers: pair.answers.filter((given) => !loop.has(given.judge)) }) }]
+  })
+
+const shownReasons = (reasons: readonly Reason[]): Reason[] => {
+  const unanswered = Map.groupBy(
+    reasons.filter((reason) => reason.reason === "unanswered"),
+    (reason) => reason.unit,
+  )
+  return [
+    ...reasons.filter((reason) => reason.reason !== "unanswered"),
+    ...[...unanswered].map(([unit, each]) => ({ unit, reason: "unanswered", detail: `${count(each.length, "pair")} have no answer from every judge; see the judge lines below` })),
+  ]
+}
+
+export const configWarning = (judges: readonly Judge[], minVendors: number): string | undefined => {
+  if (judges.length === 0) return undefined
+  const parts = [
+    ...(judges.some((judge) => judge.loop === true) ? [] : ["no judge is marked loop: true, so the judges eval asks in the loop are the judges accept asks"]),
+    ...(minVendors === 1 ? ["minVendors is 1, so one vendor's yes passes a rule"] : []),
+  ]
+  return parts.length === 0 ? undefined : `${parts.join("; ")}; the gold records it`
+}
+
+type Plan = { readonly unit: Unit; readonly cheap: Cheap; readonly file: string }
+
+const verdictsOf = (results: readonly Result[], overrode?: readonly Overridden[]): Verdict[] =>
+  results.map((result) => {
+    const mine = overrode?.filter((reason) => reason.look === undefined || (reason.look === result.look && reason.case === result.case))
+    return {
+      look: { id: result.look, ...(result.case === undefined ? {} : { case: result.case }) },
+      data: result.status === "gone" ? undefined : result.digest,
+      ...(mine === undefined ? {} : { overrode: mine }),
+    }
+  })
+
+const pruneAnswers = (context: Context, plan: Plan, digests: ReadonlySet<string>): void => {
+  if (plan.cheap.status === "no card") return
+  const card = plan.cheap.card
+  const rules = new Set<string>(card === undefined ? [] : card.rules.map((rule) => ruleKey(card, rule)))
+  updateBook(plan.file, plan.unit.id, context.project.root, (book): Book | undefined => {
+    const answers: Record<string, Record<string, Record<string, Book["answers"][string][string][string]>>> = {}
+    let dropped = false
+    for (const [judge, looks] of Object.entries(book.answers)) {
+      for (const [look, kept] of Object.entries(looks)) {
+        for (const [rule, stored] of Object.entries(kept)) {
+          if (digests.has(look) && rules.has(rule)) ((answers[judge] ??= {})[look] ??= {})[rule] = stored
+          else dropped = true
+        }
+      }
+    }
+    return dropped ? { ...book, answers } : undefined
+  })
+}
+
+export const gatedAccept = async (context: Context, options: AcceptOptions): Promise<number> => {
+  const changedOnly = options.changed === true
+  if (options.units.length === 0 && !options.all && !changedOnly) {
+    throw new SetupError("accept needs unit ids or globs, --changed or --all; run `skiair check` to see what changed")
+  }
+  const by = options.by
+  if (by !== undefined && (by.trim() === "" || reservedBy.has(by.trim()))) {
+    throw new SetupError(`--by takes the name of the person who decides, not ${JSON.stringify(by)}`)
+  }
+  const { project } = context
+  const { root, config } = project
+  const { judges, minVendors } = judgesOf(context)
+  if (by === undefined) canPass(project.file, judges, minVendors)
+  const share = heldShareOf(config, project.file)
+  const every = await allUnits(project)
+  const lost = options.units.length > 0 || options.all ? strays(project, every) : []
+  const narrowed = options.look !== undefined || options.case !== undefined
+  const dropping = narrowed ? [] : lost.filter((stray) => options.units.includes(stray.unit))
+  const patterns = options.all ? [] : options.units.filter((pattern) => !dropping.some((stray) => stray.unit === pattern) || every.some((unit) => matches(pattern, unit.id)))
+  const chosen = options.units.length > 0 && patterns.length === 0 ? [] : selectUnits(every, patterns)
+  const units = changedOnly ? (await changedScope(project, every, chosen, options.base ?? "HEAD", "accept")).units : chosen
+  const only = { ...(options.look === undefined ? {} : { look: options.look }), ...(options.case === undefined ? {} : { case: options.case }) }
+  const warnings = new Set<string>()
+  const checked = units.length === 0 ? [] : await cheapPass(context, { units: [], changed: false, base: "HEAD", ...only }, warnings, { images: options.images }, units)
+  const plans: Plan[] = checked.map((cheap) => ({ unit: cheap.unit, cheap, file: goldFile(root, config.adapter, cheap.unit) }))
+  const reasons: Reason[] = checked.flatMap((cheap) => (cheap.status === "failed" && cheap.stage !== "draw" ? cheapReasons(cheap) : []))
+  const ready = checked.filter((cheap): cheap is Ready => cheap.status === "ready")
+  const warning = configWarning(judges, minVendors)
+  if (warning !== undefined && ready.length > 0) warnings.add(warning)
+  const judgeable: Ready[] = []
+  for (const each of ready) {
+    const gold = readGold(goldFile(root, config.adapter, each.unit), each.unit.id, root)
+    if (narrowed && gold !== undefined && gold.card !== cardDigest(each.card)) {
+      reasons.push({ unit: each.unit.id, reason: "card", detail: `the card changed since the gold, so every look is judged again: skiair accept ${quoted([each.unit.id])}` })
+    } else if (judges.length > 0 && each.card.rules.length === 0) {
+      reasons.push({ unit: each.unit.id, reason: "card", detail: "the card has no rules, so no judge can pass it; give the card rules, or remove the card" })
+    } else if (judges.length > 0 && each.asks.length > 0) judgeable.push(each)
+  }
+  const judged: Judged | undefined =
+    judgeable.length === 0 ? undefined : await judgeUnits(context, judgeable, { judges, minVendors }, only, warnings)
+  const books = booksOf(context, judgeable)
+  if (judged !== undefined) {
+    const spent = new Set(judged.spent.map((unit) => unit.id))
+    reasons.push(
+      ...judged.spent.map((unit) => ({
+        unit: unit.id,
+        reason: "rounds",
+        detail: `${String(roundBudget)} judge rounds used since its gold, eval and accept alike, so no judge was asked; a person decides now: skiair accept ${quoted([unit.id])} --by <name>`,
+      })),
+    )
+    const held = new Map(judgeable.map((each) => [each.unit.id, heldRules(each.asks, share)] as const))
+    const loop = new Set(judges.filter((judge) => judge.loop === true).map((judge) => judge.id))
+    reasons.push(...pairReasons(judged.pairs.filter((pair) => !spent.has(pair.unit)), (pair) => (held.get(pair.unit)?.has(pair.rule) === true ? loop : undefined)))
+    reasons.push(...judged.unpainted.map((unit) => ({ unit, reason: "no image", detail: "the adapter draws no image, so no judge can see it" })))
+  }
+  const refusedIds = [...new Set(reasons.map((reason) => reason.unit))]
+  const at = today(context.now())
+  const accepted: Result[] = []
+  const failed: Result[] = []
+  const recorded: string[] = []
+  let files = 0
+  for (const plan of plans) {
+    const refused = refusedIds.includes(plan.unit.id)
+    if (refused && by === undefined) continue
+    const errors = plan.cheap.all.filter((result) => result.status === "error")
+    if (errors.length > 0) {
+      failed.push(...errors)
+      continue
+    }
+    const card = plan.cheap.status === "no card" ? undefined : plan.cheap.card
+    const gold = readGold(plan.file, plan.unit.id, root)
+    const judgedUnit = judgeable.some((each) => each.unit === plan.unit)
+    const book = judgedUnit ? (books.get(plan.unit) as Book) : undefined
+    const latest = book === undefined ? undefined : booksOf(context, [plan.cheap as Ready]).get(plan.unit)
+    const override = refused && by !== undefined ? reasons.filter((reason) => reason.unit === plan.unit.id).map(({ unit: _unit, ...rest }) => rest) : undefined
+    const unchanged = override === undefined && plan.cheap.all.every((result) => result.status === "same") && gold?.card === (card === undefined ? undefined : cardDigest(card))
+    if (unchanged) continue
+    const record: Accepted = {
+      ...(card === undefined ? {} : { card: cardDigest(card) }),
+      ...(latest === undefined ? {} : { rounds: roundsUsed(latest, plan.file, plan.unit.id, root), round: latest.round }),
+      ...(warning === undefined || !judgedUnit ? {} : { warnings: [warning] }),
+    }
+    const lookBy = by ?? (judgedUnit ? "judges" : "no judge")
+    try {
+      if (acceptGold(plan.file, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
+      accepted.push(...plan.cheap.all.filter((result) => result.status !== "same"))
+      if (override !== undefined) recorded.push(path.relative(root, plan.file))
+      const kept = readGold(plan.file, plan.unit.id, root)
+      if (card !== undefined && kept !== undefined) pruneAnswers(context, plan, new Set([...Object.values(kept.looks), ...Object.values(kept.cases ?? {}).flatMap((looks) => Object.values(looks))].map((look) => look.data)))
+    } catch (error) {
+      failed.push({ unit: plan.unit, look: "*", status: "error", findings: [], error: error instanceof Error ? error.message : String(error), fault: error instanceof LockError ? "lock" : "gold" })
+    }
+  }
+  for (const stray of dropping) {
+    dropGold(stray.file)
+    files++
+    accepted.push(...stray.results)
+  }
+  const kept = options.all ? lost : lost.filter((stray) => !dropping.includes(stray) && options.units.some((pattern) => pattern !== stray.unit && matches(pattern, stray.unit)))
+  const unjudged = checked.filter((cheap) => cheap.status === "no card").map((cheap) => cheap.unit.id)
+  const judgedIds = judgeable.map((each) => each.unit.id).filter((id) => !refusedIds.includes(id))
+  const shown = shownReasons(reasons)
+  const verb = by === undefined ? "refused" : "overridden"
+  emit(
+    context,
+    {
+      refused: by === undefined ? reasons : [],
+      overridden: by === undefined ? [] : reasons.map((reason) => ({ ...reason, by })),
+      judged: judgedIds,
+      unjudged: judges.length === 0 ? [] : unjudged,
+      judges: judged?.reports ?? [],
+      accepted: order(accepted).map(plain),
+      failed: order(failed).map(plain),
+      files,
+      ...(kept.length === 0 ? {} : { kept: kept.map((stray) => path.relative(root, stray.file)) }),
+    },
+    () => [
+      ...columns(shown.map((reason) => [verb, reason.unit, reason.reason, [reason.look ?? "", reason.case ?? ""].filter((part) => part !== "").join(" "), reason.detail])),
+      ...(judged === undefined ? [] : failedLines(judged, "accept")),
+      ...(recorded.length === 0 ? [] : [`overridden by ${by ?? ""}, recorded in ${recorded.join(", ")}`]),
+      ...judgedIds.map((id) => `judged  ${id}  every rule passed with ${String(minVendors)} vendors or more`),
+      ...(judges.length === 0 ? [] : unjudged.map((id) => `${id}  no card, so no judgment was made`)),
+      ...columns(order(accepted).map((result) => [result.status === "gone" ? "dropped" : "accepted", result.unit.id, ...named(result)])),
+      ...columns(order(failed).map((result) => ["error", result.unit.id, ...named(result), result.error ?? ""])),
+      ...(units.length === 0 && dropping.length === 0 && kept.length === 0
+        ? [`no unit changed since ${options.base ?? "HEAD"}, so nothing was accepted; run \`skiair check\` to see every unit`]
+        : [`${String(accepted.length)} looks accepted, ${String(files)} gold files written`]),
+      ...kept.map((stray) => strayLine(project, stray)),
+      ...fixLines(failed, (ids) => `accept ${quoted(ids)}`),
+      ...(by !== undefined || refusedIds.length === 0
+        ? []
+        : [`fix them, then run: skiair eval ${quoted(refusedIds)}; or, as the person who decides: skiair accept ${quoted(refusedIds)} --by <name>`]),
+    ],
+    warnings,
+  )
+  return (by === undefined && refusedIds.length > 0) || failed.length > 0 || kept.length > 0 ? 1 : 0
+}
