@@ -75,6 +75,11 @@ const parseConfig = (file: string, loaded: unknown): Config => {
 
 export type Place = { readonly root: string; readonly file: string }
 
+export const configName = (place: Place): string => {
+  const inside = path.relative(place.root, place.file)
+  return inside === "" || inside.startsWith("..") || path.isAbsolute(inside) ? place.file : inside.split(path.sep).join("/")
+}
+
 export const locateProject = (options: { readonly root?: string; readonly config?: string; readonly cwd: string }): Place => {
   const file =
     options.config !== undefined
@@ -95,7 +100,7 @@ export const loadAt = async (place: Place): Promise<Project> => {
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     const typeScript = place.file.endsWith(".ts") || /\.ts\b|TypeScript/.test(reason)
-    throw new SetupError(`could not load ${place.file}: ${reason}${typeScript ? `\n${typeScriptRule}` : ""}`)
+    throw new SetupError(`could not load ${configName(place)}: ${reason}${typeScript ? `\n${typeScriptRule}` : ""}`)
   }
-  return { ...place, config: parseConfig(place.file, loaded) }
+  return { ...place, config: parseConfig(configName(place), loaded) }
 }

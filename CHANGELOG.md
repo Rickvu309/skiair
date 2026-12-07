@@ -6,6 +6,10 @@
 - Stored files are unchanged: gold and answers files are written as before, with `\n` line endings, and a gold or answers file checked out with `\r\n` line endings reads as the same and is not rewritten.
 - Paths inside the project are printed with `/` on every system, as git prints them.
 - A unit id that holds `\` is a setup error, since it names one gold file on Windows and another on Linux and macOS.
+- compare removes git's record of its own scratch checkout by name, on every way out and when clearing a leftover on the next start. It never runs `git worktree prune`, which also drops the record of a user's own worktree whose folder is away, such as on an unplugged drive, and with it commits reachable only from there.
+- Gold locks and temporary files live under the root in `.skiair/locks` and `.skiair/tmp`, no longer beside the gold file, so `git add -A` never stages one, and on Windows never fails on a held lock. A lock is named by a digest of its gold file's path. A temporary file is renamed onto the gold file, so `.skiair` must be on the gold's file system; a `.skiair` linked to another drive is refused in one line. A temporary file whose process is gone is removed on a later start.
+- 0.3.0 and 0.2.0 lock in different places, so they do not exclude each other: never drive one checkout with both at once.
+- A gold or answers file another program holds open is named in the error, which says to run the command again once the program lets it go, not to fix the file. Error messages print paths inside the project relative to it, with `/`, the config file's included.
 
 ## 0.2.0
 

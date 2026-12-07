@@ -22,24 +22,15 @@ const alive = (pid: number): boolean => {
 const windows = process.platform === "win32"
 
 export const removeScratch = (top: string, dir: string): void => {
-  if (windows) {
-    try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-      git(top, ["worktree", "prune"])
-    } catch {
-      return
-    }
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+  } catch {
     return
   }
   try {
     git(top, ["worktree", "remove", "--force", dir])
   } catch {
-    rmSync(dir, { recursive: true, force: true })
-    try {
-      git(top, ["worktree", "prune"])
-    } catch {
-      return
-    }
+    return
   }
 }
 

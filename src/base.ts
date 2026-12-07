@@ -39,7 +39,7 @@ export const resolveBase = (root: string, ref: string): string => {
   try {
     return git(root, ["rev-parse", "--verify", `${ref}^{commit}`])
   } catch {
-    throw new SetupError(`--base ${ref} is not a commit in ${root}; pass --base <ref> that exists`)
+    throw new SetupError(`--base ${ref} is not a commit in this repository; pass --base <ref> that exists`)
   }
 }
 

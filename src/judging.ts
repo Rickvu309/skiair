@@ -4,7 +4,7 @@ import { ruleKey } from "./shown.ts"
 import { defaultMaxImages, freeze, planBatches, type Picture } from "./batch.ts"
 import { cachedImage } from "./cache.ts"
 import type { Context } from "./commands.ts"
-import { SetupError } from "./config.ts"
+import { configName, SetupError } from "./config.ts"
 import type { Digest } from "./digest.ts"
 import { frozenDir, isPng } from "./frozen.ts"
 import { goldFile, today } from "./gold.ts"
@@ -33,7 +33,8 @@ export type Judged = {
 const safeId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 export const judgesOf = (context: Context): { judges: readonly Judge[]; minVendors: number } => {
-  const { config, file } = context.project
+  const { config } = context.project
+  const file = configName(context.project)
   const judges = config.judges ?? []
   if (!Array.isArray(judges)) throw new SetupError(`${file}: judges must be a list of { id, vendor, run }`)
   const ids = new Set<string>()
@@ -152,6 +153,7 @@ export const judgeUnits = async (context: Context, ready: readonly Ready[], aski
     return { reports: idle(asking.judges), pairs: pairsOf(ready, booksOf(context, ready), asking.judges, asking.minVendors), unpainted: [], rounds: new Map(), spent: [] }
   }
   return await whileJudging(
+    root,
     asked.map((each) => golds.get(each.unit) as string),
     async (): Promise<Judged> => {
       const books = booksOf(context, ready)

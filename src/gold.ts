@@ -90,8 +90,8 @@ const shapeProblem = (parsed: Record<string, unknown>): boolean =>
   !count(parsed["round"]) ||
   (parsed["warnings"] !== undefined && (!Array.isArray(parsed["warnings"]) || parsed["warnings"].some((line) => typeof line !== "string")))
 
-const parseGold = (file: string, text: string, root?: string): Gold => {
-  const shown = root === undefined ? file : shownPath(root, file)
+const parseGold = (file: string, text: string, root: string): Gold => {
+  const shown = shownPath(root, file)
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -107,16 +107,16 @@ const parseGold = (file: string, text: string, root?: string): Gold => {
   return { ...gold, looks: gold.looks ?? {} }
 }
 
-const goldIn = (file: string, text: string, unit?: string, root?: string): Gold => {
+const goldIn = (file: string, text: string, unit: string | undefined, root: string): Gold => {
   const gold = parseGold(file, text, root)
   if (unit !== undefined && gold.unit !== unit) {
-    throw new Error(`${root === undefined ? file : shownPath(root, file)} holds the gold of ${gold.unit}, not ${unit}; fix its goldPath, or delete the file and accept again`)
+    throw new Error(`${shownPath(root, file)} holds the gold of ${gold.unit}, not ${unit}; fix its goldPath, or delete the file and accept again`)
   }
   return gold
 }
 
-export const readGold = (file: string, unit?: string, root?: string): Gold | undefined => {
-  const text = readText(file)
+export const readGold = (file: string, unit: string | undefined, root: string): Gold | undefined => {
+  const text = readText(root, file)
   return text === undefined ? undefined : goldIn(file, text, unit, root)
 }
 
@@ -175,15 +175,15 @@ export const goldText = (gold: Gold): string => {
 export const besideGold = (gold: string, kind: string): string => `${gold.endsWith(".gold.json") ? gold.slice(0, -".gold.json".length) : gold}.${kind}.json`
 
 
-export const updateBeside = (gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean =>
-  lockGold(gold, () => {
-    const before = readText(file)
+export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean =>
+  lockGold(root, gold, () => {
+    const before = readText(root, file)
     const text = next(before)
     if (text === undefined || (text !== null && sameText(text, before))) return false
     if (text === null) {
       if (before === undefined) return false
-      remove(file)
-    } else replace(file, text)
+      remove(root, file)
+    } else replace(root, file, text)
     return true
   })
 
@@ -200,29 +200,29 @@ const merged = (unit: string, gold: Gold | undefined, verdicts: readonly Verdict
   return { ...accepted, ...goldFrom(unit, [...kept, ...fresh]) }
 }
 
-export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root?: string, accepted: Accepted = {}): boolean => {
+export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
   const next = (): { readonly text: string; readonly existed: boolean } | undefined => {
-    const before = readText(file)
+    const before = readText(root, file)
     const text = goldText(merged(unit, before === undefined ? undefined : goldIn(file, before, unit, root), verdicts, by, at, accepted))
     return sameText(text, before) ? undefined : { text, existed: before !== undefined }
   }
   const first = next()
   if (first === undefined) return false
-  if (!first.existed && create(file, first.text)) return true
-  return lockGold(file, () => {
+  if (!first.existed && create(root, file, first.text)) return true
+  return lockGold(root, file, () => {
     for (;;) {
       const again = next()
       if (again === undefined) return false
       if (again.existed) {
-        replace(file, again.text)
+        replace(root, file, again.text)
         return true
       }
-      if (create(file, again.text)) return true
+      if (create(root, file, again.text)) return true
     }
   })
 }
 
-export const dropGold = (file: string): void => lockGold(file, () => remove(file))
+export const dropGold = (root: string, file: string): void => lockGold(root, file, () => remove(root, file))
 
 export type Stray = { readonly file: string; readonly gold?: Gold; readonly error?: string }
 
@@ -254,7 +254,7 @@ export const strayGold = (root: string, claimed: ReadonlySet<string>, globs: rea
     .flatMap((file): Stray[] => {
       let text: string | undefined
       try {
-        text = readText(file)
+        text = readText(root, file)
       } catch {
         return []
       }

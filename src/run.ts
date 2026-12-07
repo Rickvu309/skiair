@@ -4,7 +4,7 @@ import { SetupError, type Project } from "./config.ts"
 import { startCrew, type Crew } from "./crew.ts"
 import type { Digest } from "./digest.ts"
 import { message, type Drawn, type Task, type Want } from "./draw.ts"
-import { goldEntries, goldFile, goldOf, readGold, type Gold } from "./gold.ts"
+import { goldEntries, goldFile, goldOf, LockError, readGold, type Gold } from "./gold.ts"
 import type { Finding, Look, Measures, Unit } from "./types.ts"
 
 export type Status = "same" | "changed" | "new" | "gone" | "card" | "error"
@@ -101,7 +101,7 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
   const { adapter } = project.config
   const tasks: Task[] = []
   const every: Look[] = []
-  const sheets: (Omit<Sheet, "results"> & { looks: readonly Look[]; failed?: string; fault?: "gold" })[] = []
+  const sheets: (Omit<Sheet, "results"> & { looks: readonly Look[]; failed?: string; fault?: "gold" | "lock" })[] = []
   for (const unit of units) {
     const file = goldFile(project.root, adapter, unit)
     let all: readonly Look[]
@@ -122,7 +122,7 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
       }
       sheets.push({ unit, file, gold, looks })
     } catch (error) {
-      sheets.push({ unit, file, gold: undefined, looks: [], failed: message(error), fault: "gold" })
+      sheets.push({ unit, file, gold: undefined, looks: [], failed: message(error), fault: error instanceof LockError ? "lock" : "gold" })
     }
   }
   const narrowed = options.only?.look !== undefined || options.only?.case !== undefined

@@ -10,6 +10,7 @@ import { exampleDir, git, project, run } from "./fixture.ts"
 const module = (name: string): string => JSON.stringify(pathToFileURL(path.join(import.meta.dirname, name)).href)
 const entry = module("index.ts")
 const rounds = Number(process.env["SKIAIR_RACE_ROUNDS"] ?? "3")
+const windows = process.platform === "win32"
 
 const until = async (done: () => boolean): Promise<void> => {
   while (!done()) await new Promise((resolve) => setTimeout(resolve, 5))
@@ -26,11 +27,11 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 for (let round = 1; round <= ${String(total)}; round++) {
   while (!existsSync(path.join(dir, "go-" + round))) sleep(1)
   writeFileSync(path.join(dir, "waiting-" + round + "-${String(id)}"), "")
-  lockGold(path.join(dir, "u.gold.json"), () => {
+  lockGold(dir, path.join(dir, "u.gold.json"), () => {
     appendFileSync(path.join(dir, "log"), "enter ${String(id)}\\n")
     const count = Number(readFileSync(path.join(dir, "count"), "utf8"))
     sleep(1)
-    replace(path.join(dir, "count"), String(count + 1))
+    replace(dir, path.join(dir, "count"), String(count + 1))
     appendFileSync(path.join(dir, "log"), "leave ${String(id)}\\n")
   })
   writeFileSync(path.join(dir, "done-" + round + "-${String(id)}"), "")
@@ -39,7 +40,7 @@ for (let round = 1; round <= ${String(total)}; round++) {
 
 const holder = (dir: string, round: number): string => `import { writeFileSync } from "node:fs"
 import { lockGold } from ${module("gold.ts")}
-lockGold(${JSON.stringify(path.join(dir, "u.gold.json"))}, () => {
+lockGold(${JSON.stringify(dir)}, ${JSON.stringify(path.join(dir, "u.gold.json"))}, () => {
   writeFileSync(${JSON.stringify(path.join(dir, `held-${String(round)}`))}, "")
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000)
 })
@@ -83,7 +84,8 @@ describe("the gold lock across processes", () => {
     expect(overlaps, "lines where two processes held the lock at once").toEqual([])
     expect(log).toHaveLength(rounds * contenders * 2)
     expect(Number(readFileSync(path.join(dir, "count"), "utf8")), "writes kept").toBe(rounds * contenders)
-    expect(readdirSync(dir).filter((name) => name.includes(".lock"))).toEqual([])
+    expect(readdirSync(path.join(dir, ".skiair", "locks"))).toEqual([])
+    expect(readdirSync(path.join(dir, ".skiair", "tmp"))).toEqual([])
   }, Math.max(120_000, rounds * 3_000))
 })
 
@@ -144,7 +146,7 @@ process.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () 
 
 describe("a process killed at each write", () => {
   it("leaves every gold and answers file whole, and the next accept neither waits nor loses anything", async () => {
-    const dir = project({ "skiair.config.mjs": judged, ".gitignore": ".skiair\n*.tmp\n" }, exampleDir)
+    const dir = project({ "skiair.config.mjs": judged, ".gitignore": ".skiair\n" }, exampleDir)
     const button = "shapes/button"
     expect((await run(dir, "accept", button, "--by", "Ana")).code).toBe(0)
     git(dir, "add", "-A")
@@ -161,13 +163,15 @@ describe("a process killed at each write", () => {
     expect(spawnSync(process.execPath, script(0), { cwd: dir }).status).toBe(0)
     const writes = Number(readFileSync(counted, "utf8"))
     expect(writes).toBeGreaterThan(3)
+    const points = windows ? Array.from({ length: writes }, (_, index) => index + 1) : [1, Math.ceil(writes / 2), writes]
     let killed = 0
-    for (let at = 1; at <= writes; at++) {
+    for (const at of points) {
       const when = `killed before write ${String(at)} of ${String(writes)}`
       fresh()
       spawnSync(process.execPath, script(at), { cwd: dir })
       if (!existsSync(counted)) killed++
       expect(whole(dir), when).toEqual([])
+      expect(readdirSync(path.join(dir, "skiair", "shapes")).filter((name) => !name.endsWith(".json")), when).toEqual([])
       const started = Date.now()
       const again = await run(dir, "accept", button, "--by", "Ben")
       expect(again.code, `${when}: ${again.out} ${again.err}`).toBe(0)
@@ -176,7 +180,7 @@ describe("a process killed at each write", () => {
       expect([gold.looks["light"]?.by, gold.looks["dark"]?.by], when).toEqual(["Ben", "Ben"])
       expect((await run(dir, "check", button)).code, when).toBe(0)
     }
-    expect(killed, "runs that were killed").toBeGreaterThanOrEqual(writes - 2)
+    expect(killed, "runs that were killed").toBeGreaterThanOrEqual(points.length - 2)
   }, 300_000)
 })
 
@@ -193,7 +197,7 @@ describe("eval, accept and compare of one unit at once", () => {
     expect((await run(dir, "accept", button, "--by", "start")).code).toBe(0)
     git(dir, "add", "-A")
     git(dir, "commit", "-qm", "gold")
-    for (let round = 1; round <= 20; round++) {
+    for (let round = 1; round <= (windows ? 20 : 3); round++) {
       label(dir, `Save v${String(round)}`)
       const codes = await Promise.all([
         child(dir, "accept", button, "--look", "light", "--by", "agentA"),

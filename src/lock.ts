@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto"
-import { closeSync, constants, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from "node:fs"
+import { closeSync, constants, openSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from "node:fs"
 import { hostname } from "node:os"
 import path from "node:path"
-import { create } from "./files.ts"
+import { create, LockError, shownPath, storeOf } from "./files.ts"
 
-export class LockError extends Error {}
+export { LockError } from "./files.ts"
 
 type Holder = {
   readonly host: string
@@ -104,15 +104,15 @@ const readLock = (lock: string): string | undefined => {
   }
 }
 
-const takeLock = (lock: string, me: string): true | Exclude<State, "gone"> => {
+const takeLock = (root: string, lock: string, me: string): true | Exclude<State, "gone"> => {
   for (;;) {
-    if (create(lock, me)) return true
+    if (create(root, lock, me)) return true
     const seen = readLock(lock)
     if (seen === undefined) continue
     const state = stateOf(seen, lock)
     if (state !== "gone") return state
     const reap = `${lock}.reap-${createHash("sha256").update(seen).digest("hex").slice(0, 16)}`
-    if (takeLock(reap, me) !== true) return "alive"
+    if (takeLock(root, reap, me) !== true) return "alive"
     try {
       if (readLock(lock) === seen) rmSync(lock, { force: true })
     } finally {
@@ -127,7 +127,7 @@ const handles = new Map<string, number>()
 
 let alone = false
 
-const proveAlone = (lock: string): void => {
+const proveAlone = (root: string, lock: string): void => {
   if (alone) return
   try {
     closeSync(openSync(lock, "r"))
@@ -136,10 +136,10 @@ const proveAlone = (lock: string): void => {
     alone = true
     return
   }
-  throw new LockError(`${lock} could be opened a second time while skiair held it with no sharing, so this drive cannot hold a gold lock; keep the project on a local NTFS or ReFS drive`)
+  throw new LockError(`${shownPath(root, lock)} could be opened a second time while skiair held it with no sharing, so this drive cannot hold a gold lock; keep the project on a local NTFS or ReFS drive`)
 }
 
-const takeHandle = (lock: string): true | Exclude<State, "gone"> => {
+const takeHandle = (root: string, lock: string): true | Exclude<State, "gone"> => {
   let handle: number
   try {
     handle = openSync(lock, exclusive)
@@ -158,7 +158,7 @@ const takeHandle = (lock: string): true | Exclude<State, "gone"> => {
     return "unknown"
   }
   try {
-    proveAlone(lock)
+    proveAlone(root, lock)
   } catch (error) {
     closeSync(handle)
     throw error
@@ -181,7 +181,7 @@ const dropHandle = (lock: string): void => {
 
 const windows = process.platform === "win32"
 
-const take = (lock: string, me: string): true | Exclude<State, "gone"> => (windows ? takeHandle(lock) : takeLock(lock, me))
+const take = (root: string, lock: string, me: string): true | Exclude<State, "gone"> => (windows ? takeHandle(root, lock) : takeLock(root, lock, me))
 
 const drop = (lock: string, me: string): void => {
   if (windows) dropHandle(lock)
@@ -212,15 +212,19 @@ export const lockSeconds = 30
 
 const pause = new Int32Array(new SharedArrayBuffer(4))
 
-export const lockGold = <T>(file: string, work: () => T): T => {
-  const lock = `${file}.lock`
+const lockOf = (root: string, gold: string, kind: string): string =>
+  path.join(storeOf(root, "locks"), `${createHash("sha256").update(shownPath(root, gold).toLowerCase()).digest("hex").slice(0, 32)}.${kind}`)
+
+const named = (root: string, gold: string, lock: string): string => `the lock of ${shownPath(root, gold)}, ${shownPath(root, lock)},`
+
+export const lockGold = <T>(root: string, file: string, work: () => T): T => {
+  const lock = lockOf(root, file, "lock")
   const me = holding()
-  mkdirSync(path.dirname(file), { recursive: true })
   const since = Date.now()
-  while (take(lock, me) !== true) {
+  while (take(root, lock, me) !== true) {
     if (Date.now() - since > lockSeconds * 1000) {
       throw new LockError(
-        `${lock} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${lock} and run the command again`,
+        `${named(root, file, lock)} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s; when no skiair is running there, delete ${shownPath(root, lock)} and run the command again`,
       )
     }
     Atomics.wait(pause, 0, 0, 5)
@@ -232,31 +236,28 @@ export const lockGold = <T>(file: string, work: () => T): T => {
   }
 }
 
-const judgeLock = (gold: string): string => `${gold}.judging.lock`
-
-const takeWaiting = async (lock: string, me: string): Promise<void> => {
+const takeWaiting = async (root: string, gold: string, lock: string, me: string): Promise<void> => {
   let unknownSince: number | undefined
   for (;;) {
-    const state = take(lock, me)
+    const state = take(root, lock, me)
     if (state === true) return
     unknownSince = state === "unknown" ? (unknownSince ?? Date.now()) : undefined
     if (unknownSince !== undefined && Date.now() - unknownSince > lockSeconds * 1000) {
       throw new LockError(
-        `${lock} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s, and skiair cannot check that it still runs; when no skiair is judging there, delete ${lock} and run the command again`,
+        `${named(root, gold, lock).replace("the lock of", "the judging lock of")} has been held by ${heldBy(lock)} for ${String(lockSeconds)} s, and skiair cannot check that it still runs; when no skiair is judging there, delete ${shownPath(root, lock)} and run the command again`,
       )
     }
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
 }
 
-export const whileJudging = async <T>(golds: readonly string[], work: () => Promise<T>): Promise<T> => {
-  const locks = [...new Set(golds.map(judgeLock))].sort()
+export const whileJudging = async <T>(root: string, golds: readonly string[], work: () => Promise<T>): Promise<T> => {
+  const locks = [...new Map(golds.map((gold) => [lockOf(root, gold, "judging.lock"), gold] as const))].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const me = holding()
   const taken: string[] = []
   try {
-    for (const lock of locks) {
-      mkdirSync(path.dirname(lock), { recursive: true })
-      await takeWaiting(lock, me)
+    for (const [lock, gold] of locks) {
+      await takeWaiting(root, gold, lock, me)
       taken.push(lock)
     }
     return await work()
@@ -264,3 +265,5 @@ export const whileJudging = async <T>(golds: readonly string[], work: () => Prom
     for (const lock of taken) drop(lock, me)
   }
 }
+
+export const goldLock = (root: string, gold: string): string => lockOf(root, gold, "lock")

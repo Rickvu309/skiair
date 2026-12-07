@@ -74,7 +74,7 @@ const bookIn = (file: string, text: string | undefined, unit: string, root: stri
 
 export const readBook = (goldFile: string, unit: string, root: string): Book => {
   const file = answersFile(goldFile)
-  return bookIn(file, readText(file), unit, root)
+  return bookIn(file, readText(root, file), unit, root)
 }
 
 export type Answerer = { readonly id: string; readonly vendor: string; readonly model?: string }
@@ -127,7 +127,7 @@ const merged = (book: Book, fresh: readonly Fresh[], keep?: Keep): Book => {
 export const updateBook = (goldFile: string, unit: string, root: string, next: (book: Book) => Book | undefined): Book => {
   const file = answersFile(goldFile)
   let book: Book = { unit, round: 0, answers: {} }
-  updateBeside(goldFile, file, (before) => {
+  updateBeside(root, goldFile, file, (before) => {
     const old = bookIn(file, before, unit, root)
     const made = next(old)
     book = made ?? old

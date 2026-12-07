@@ -6,7 +6,7 @@ import { defaultMaxImages } from "./batch.ts"
 import { cachedImage } from "./cache.ts"
 import { parseCard } from "./card.ts"
 import { allUnits, columns, drawn, emit, quoted, type Context } from "./commands.ts"
-import { SetupError } from "./config.ts"
+import { configName, SetupError } from "./config.ts"
 import { asked, evidenceProblems, frozenDir, sha, tampered, writeImages, type Hashes } from "./frozen.ts"
 import { judgesOf } from "./judging.ts"
 import { defaultPlants } from "./plants.ts"
@@ -192,9 +192,9 @@ export const compareUnits = async (context: Context, options: CompareOptions): P
   const { project } = context
   const { minVendors } = judgesOf(context)
   const judges = judgesOf(context).judges.filter((judge) => typeof judge.compare === "function")
-  if (judges.length === 0) throw new SetupError(`compare needs a judge with a compare function in ${project.file}`)
+  if (judges.length === 0) throw new SetupError(`compare needs a judge with a compare function in ${configName(project)}`)
   const vendors = new Set(judges.map((judge) => judge.vendor)).size
-  if (vendors < minVendors) throw new SetupError(`compare needs judges from ${String(minVendors)} vendors with a compare function, as accept does; ${project.file} has ${String(vendors)}`)
+  if (vendors < minVendors) throw new SetupError(`compare needs judges from ${String(minVendors)} vendors with a compare function, as accept does; ${configName(project)} has ${String(vendors)}`)
   const plants = project.config.plants ?? defaultPlants
   const sha256 = resolveBase(project.root, options.base)
   const units = selectUnits(await allUnits(project), options.units)

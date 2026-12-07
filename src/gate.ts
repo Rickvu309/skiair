@@ -2,7 +2,7 @@ import { shownPath } from "./files.ts"
 import { updateBook, type Book } from "./answers.ts"
 import { ruleKey } from "./shown.ts"
 import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
-import { SetupError } from "./config.ts"
+import { configName, SetupError } from "./config.ts"
 import { cheapPass, count, failedLines } from "./eval.ts"
 import { acceptGold, dropGold, goldFile, LockError, readGold, today, type Accepted, type Overridden, type Verdict } from "./gold.ts"
 import { booksOf, canPass, judgesOf, judgeUnits, type Judged, type Pair, type Ready } from "./judging.ts"
@@ -124,8 +124,8 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   const { project } = context
   const { root, config } = project
   const { judges, minVendors } = judgesOf(context)
-  if (by === undefined) canPass(project.file, judges, minVendors)
-  const share = heldShareOf(config, project.file)
+  if (by === undefined) canPass(configName(project), judges, minVendors)
+  const share = heldShareOf(config, configName(project))
   const every = await allUnits(project)
   const lost = options.units.length > 0 || options.all ? strays(project, every) : []
   const narrowed = options.look !== undefined || options.case !== undefined
@@ -206,7 +206,7 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
     }
   }
   for (const stray of dropping) {
-    dropGold(stray.file)
+    dropGold(root, stray.file)
     files++
     accepted.push(...stray.results)
   }

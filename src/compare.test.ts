@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -247,11 +247,11 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     expect(result.out).toContain("0 from the cache, 1 drawn in a scratch checkout")
   })
 
-  it("removes its scratch checkout when compare is ended by SIGTERM or SIGKILL, and a leftover one on the next start", async () => {
+  it("removes its scratch checkout when compare is ended by SIGTERM or SIGKILL, and a leftover one on the next start, and only its own", async () => {
     const dir = project({
       "skiair.config.ts": config(["honest", "fair"]).replace(
         "export default {\n  adapter,",
-        'export default {\n  adapter: { ...adapter, draw: async (unit, look) => { if (here.includes("skiair-base-")) await new Promise((done) => setTimeout(done, 20000)); return adapter.draw(unit, look) } },',
+        'export default {\n  adapter: { ...adapter, draw: async (unit, look) => { if (process.env.SKIAIR_TEST_SLOW === "1" && here.includes("skiair-base-")) await new Promise((done) => setTimeout(done, 20000)); return adapter.draw(unit, look) } },',
       ),
       ".gitignore": ".skiair\n",
     }, exampleDir)
@@ -263,7 +263,11 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
     writeFileSync(unit, readFileSync(unit, "utf8").replace('"text": "#ffffff"', '"text": "#3b6cf0"'))
     const entry = pathToFileURL(path.join(import.meta.dirname, "index.ts")).href
     const start = () =>
-      spawn(process.execPath, ["--input-type=module", "-e", `import { runCli } from ${JSON.stringify(entry)}\nprocess.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () => {} })`, "compare", button], { cwd: dir, stdio: "ignore" })
+      spawn(process.execPath, ["--input-type=module", "-e", `import { runCli } from ${JSON.stringify(entry)}\nprocess.exitCode = await runCli(process.argv.slice(1), { out: () => {}, err: () => {} })`, "compare", button], {
+        cwd: dir,
+        stdio: "ignore",
+        env: { ...process.env, SKIAIR_TEST_SLOW: "1" },
+      })
     const scratches = (): string[] | undefined => {
       try {
         return git(dir, "worktree", "list").trim().split("\n").filter((line) => line.includes("skiair-base-") && !line.endsWith(" prunable"))
@@ -278,6 +282,14 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
         await new Promise((done) => setTimeout(done, 50))
       }
     }
+    const mine = path.join(mkdtempSync(path.join(tmpdir(), "skiair-user-")), "tree")
+    git(dir, "worktree", "add", "--detach", "--quiet", mine, "HEAD")
+    writeFileSync(path.join(mine, "only-here.txt"), "work that exists only in this worktree\n")
+    git(mine, "add", "only-here.txt")
+    git(mine, "commit", "-qm", "only here")
+    const only = git(mine, "rev-parse", "HEAD").trim()
+    renameSync(mine, `${mine}-away`)
+    const kept = (stage: string): void => expect(git(dir, "worktree", "list", "--porcelain"), `the user's worktree record ${stage}`).toContain(only)
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       const child = start()
       await waitFor(() => scratches()?.length === 1, `a scratch checkout before ${signal}`)
@@ -286,16 +298,26 @@ export default { adapter: { units: () => [{ id: "u" }], looks: () => [{ id: "a" 
       child.kill(signal)
       await ended
       await waitFor(() => scratches()?.length === 0 && !existsSync(left), `no scratch checkout after ${signal}`)
+      kept(`after compare was ended by ${signal}`)
     }
     const gone = spawnSync(process.execPath, ["-e", ""]).pid
     const leftover = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-left`)
     git(dir, "worktree", "add", "--detach", "--quiet", leftover, "HEAD")
+    const folderless = path.join(tmpdir(), `skiair-base-${host}-${String(gone)}-folderless`)
+    git(dir, "worktree", "add", "--detach", "--quiet", folderless, "HEAD")
+    rmSync(folderless, { recursive: true, force: true })
     const next = start()
-    await waitFor(() => !existsSync(leftover), "the leftover checkout removed on the next start")
+    await waitFor(() => !existsSync(leftover) && !git(dir, "worktree", "list").includes(folderless), "the leftover checkouts removed on the next start")
     next.kill("SIGTERM")
     await new Promise((done) => next.on("exit", done))
     await waitFor(() => scratches()?.length === 0, "no scratch checkout after the next start ended")
-    expect(tmpdir()).not.toBe("")
+    kept("after the next start")
+    rmSync(path.join(dir, ".skiair"), { recursive: true })
+    expect((await run(dir, "compare", button, "--seed", "1")).out).toContain("2 drawn in a scratch checkout")
+    kept("after an ordinary compare")
+    expect(git(dir, "worktree", "list").trim().split("\n").filter((line) => !line.includes("prunable"))).toHaveLength(1)
+    renameSync(`${mine}-away`, mine)
+    expect(git(mine, "rev-parse", "HEAD").trim()).toBe(only)
   }, 180_000)
 })
 

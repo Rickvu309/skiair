@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { shownPath } from "./files.ts"
 import { cachedData, cachedImage } from "./cache.ts"
-import { SetupError, type Project } from "./config.ts"
+import { configName, SetupError, type Project } from "./config.ts"
 import { changes } from "./diff.ts"
 import type { Crew } from "./crew.ts"
 import type { Want } from "./draw.ts"
@@ -60,7 +60,7 @@ export const allUnits = async (project: Project): Promise<readonly Unit[]> => {
   try {
     units = await project.config.adapter.units()
   } catch (error) {
-    throw new SetupError(`the adapter's units() failed: ${error instanceof Error ? error.message : String(error)}; fix it in ${project.file}`)
+    throw new SetupError(`the adapter's units() failed: ${error instanceof Error ? error.message : String(error)}; fix it in ${configName(project)}`)
   }
   const seen = new Set<string>()
   for (const unit of units) {
@@ -318,7 +318,6 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
 export type ShowOptions = Only & { readonly unit: string | undefined; readonly out?: string }
 
 const showLines = (
-  context: Context,
   result: Result,
   diff: ReturnType<typeof changes> | undefined,
   written: readonly string[],
@@ -333,7 +332,7 @@ const showLines = (
     case "gone":
       return [`${head}  gone, the gold has a look the adapter no longer draws; drop it with: skiair accept ${id}`]
     case "error":
-      return [`${head}  error: ${result.error ?? ""}`, `fix the ${result.fault === "gold" ? "gold file" : "adapter"}, then run: skiair show ${id}`]
+      return [`${head}  error: ${result.error ?? ""}`, ...(result.fault === "lock" ? [] : [`fix the ${result.fault === "gold" ? "gold file" : "adapter"}, then run: skiair show ${id}`])]
     case "changed":
       break
   }
@@ -342,7 +341,7 @@ const showLines = (
     return [
       ...lines,
       ...written,
-      `  the gold drawing is not in ${path.join(context.project.root, ".skiair", "cache")}; to cache it, check out the commit that accepted it and run: skiair draw ${id}`,
+      `  the gold drawing is not in .skiair/cache; to cache it, check out the commit that accepted it and run: skiair draw ${id}`,
     ]
   }
   return [
@@ -390,7 +389,7 @@ export const show = async (context: Context, options: ShowOptions): Promise<numb
     })),
     () =>
       reports.flatMap(({ result, diff, files, notes }) => [
-        ...showLines(context, result, diff, [...files.map((file) => `  wrote ${file}`), ...notes]),
+        ...showLines(result, diff, [...files.map((file) => `  wrote ${file}`), ...notes]),
       ]),
     warnings,
   )
