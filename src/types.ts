@@ -11,7 +11,12 @@ export type Drawing = {
   readonly findings?: readonly Finding[]
   readonly image?: () => Promise<Uint8Array>
   readonly measures?: () => Measures | Promise<Measures>
+  readonly reads?: readonly string[]
+  readonly checked?: readonly string[]
+  readonly places?: () => Places | Promise<Places>
 }
+
+export type Places = { readonly layers?: readonly string[]; readonly texts?: readonly string[] }
 
 export type Measure = {
   readonly id: string
@@ -21,11 +26,13 @@ export type Measure = {
   readonly unit?: string
 }
 export type Rule = { readonly id: string; readonly rule: string; readonly when?: string; readonly settledBy?: string }
+export type FaultKind = { readonly kind: string; readonly what: string }
 export type Card = {
   readonly job: string
   readonly context?: string
   readonly rules: readonly Rule[]
   readonly measures: readonly Measure[]
+  readonly faults?: readonly FaultKind[]
 }
 
 type Maybe<T> = T | Promise<T>
@@ -40,7 +47,9 @@ export type Adapter = {
 }
 
 export type Ask = { readonly image: string; readonly rule: string; readonly question: string; readonly when?: string }
-export type Answer = { readonly answer: "yes" | "no" | "n/a"; readonly evidence: string }
+export type Place = { readonly layer: string } | { readonly text: string } | { readonly region: string }
+export type Fault = { readonly kind: string; readonly at: Place }
+export type Answer = { readonly answer: "yes" | "no" | "n/a"; readonly evidence: string; readonly fault?: Fault }
 export type Answers = Readonly<Record<string, Readonly<Record<string, Answer>>>>
 export type Batch = { readonly dir: string; readonly brief: string; readonly asks: readonly Ask[] }
 export type PairAsk = { readonly pair: string; readonly left: string; readonly right: string; readonly question: string }
@@ -69,7 +78,11 @@ export type Config = {
   readonly cacheMegabytes?: number
   readonly timeoutSeconds?: number
   readonly gold?: readonly string[]
+  readonly findings?: "gold" | "refuse"
+  readonly commands?: Readonly<Partial<Record<"skiair" | CommandName, string>>>
 }
+
+export type CommandName = "list" | "draw" | "check" | "show" | "accept" | "reach" | "eval" | "compare"
 
 export const defineAdapter = (adapter: Adapter): Adapter => adapter
 

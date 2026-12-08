@@ -10,4 +10,8 @@ export const shownCard = (card: Pick<Card, "job" | "context">): ShownCard => ({ 
 
 export const shownRule = (rule: Pick<Rule, "id" | "rule" | "when">): ShownRule => ({ id: rule.id, rule: line(rule.rule), when: rule.when === undefined ? null : line(rule.when) })
 
-export const ruleKey = (card: Pick<Card, "job" | "context">, rule: Pick<Rule, "id" | "rule" | "when">): Digest => digest({ ...shownCard(card), ...shownRule(rule) })
+export const shownFaults = (card: Pick<Card, "faults">): { kind: string; what: string }[] =>
+  [...(card.faults ?? [])].map((fault) => ({ kind: fault.kind, what: line(fault.what) })).sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0))
+
+export const ruleKey = (card: Pick<Card, "job" | "context" | "faults">, rule: Pick<Rule, "id" | "rule" | "when">): Digest =>
+  digest({ ...shownCard(card), ...shownRule(rule), ...(card.faults === undefined || card.faults.length === 0 ? {} : { faults: shownFaults(card) }) })

@@ -18,7 +18,7 @@ const judge = (id, vendor, loop, no) => ({
     if (id === "gate" && process.env.GATE_WAITS_FOR !== undefined) while (!existsSync(process.env.GATE_WAITS_FOR)) await new Promise((done) => setTimeout(done, 10))
     if (process.env.JUDGE_WAIT !== undefined) await new Promise((done) => setTimeout(done, Math.random() * Number(process.env.JUDGE_WAIT)))
     const out = {}
-    for (const ask of batch.asks) (out[ask.image] ??= {})[ask.rule] = { answer: ask.rule === no ? "no" : "yes", evidence: id + " sees " + ask.rule + " on " + ask.image + " clearly" }
+    for (const ask of batch.asks) (out[ask.image] ??= {})[ask.rule] = { answer: ask.rule === no ? "no" : "yes", evidence: id + " sees " + ask.rule + " on " + ask.image + " clearly", ...(ask.rule === no ? { fault: { kind: "missing", at: { region: "middle" } } } : {}) }
     return out
   },
 })

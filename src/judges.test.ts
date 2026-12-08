@@ -26,6 +26,7 @@ const fakes = {
       (log("other", batch),
       answer(batch, (ask) => ({
         answer: ask.rule === "main-action" ? "no" : "yes",
+        ...(ask.rule === "main-action" ? { fault: { kind: "missing", at: { region: "middle" } } } : {}),
         evidence: ask.rule === "main-action" ? "a pale fill on " + ask.image + " reads as secondary" : "on " + ask.image + " the " + ask.rule + " holds up",
       }))),
   },
@@ -100,7 +101,7 @@ describe("eval with judges", () => {
     expect(calls(dir)).toEqual([])
   })
 
-  it("asks only what is missing, stores it, and prints every split with both judges' evidence", async () => {
+  it("asks only what is missing, stores it, and prints every no with both judges' evidence", async () => {
     const dir = setup(["yes", "other"])
     const first = await run(dir, "eval", "shapes/button")
     expect(first.code).toBe(1)
@@ -109,9 +110,9 @@ describe("eval with judges", () => {
       ["other", 6],
       ["yes", 6],
     ])
-    expect(first.out).toContain("shapes/button  light  3 rules: 2 pass, 1 split")
+    expect(first.out).toContain("shapes/button  light  3 rules: 2 pass, 1 no")
     expect(first.out).toContain(
-      ["  split  main-action", "    yes (acme)  yes  the main-action on image-2 looks right", "    other (globex)  no  a pale fill on image-2 reads as secondary"].join(
+      ["  no  main-action", "    yes (acme)  yes  the main-action on image-2 looks right", '    other (globex)  no: missing at region "middle"  a pale fill on image-2 reads as secondary'].join(
         "\n",
       ),
     )

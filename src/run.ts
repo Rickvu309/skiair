@@ -4,8 +4,9 @@ import { SetupError, type Project } from "./config.ts"
 import { startCrew, type Crew } from "./crew.ts"
 import type { Digest } from "./digest.ts"
 import { message, type Drawn, type Task, type Want } from "./draw.ts"
-import { goldEntries, goldFile, goldOf, LockError, readGold, type Gold } from "./gold.ts"
-import type { Finding, Look, Measures, Unit } from "./types.ts"
+import { keepReads } from "./reads.ts"
+import { goldEntries, goldFile, goldOf, LockError, readGold, sameFindings, type Gold, type GoldLook } from "./gold.ts"
+import type { Finding, Look, Measures, Places, Unit } from "./types.ts"
 
 export type Status = "same" | "changed" | "new" | "gone" | "card" | "error"
 
@@ -16,9 +17,13 @@ export type Result = {
   readonly status: Status
   readonly digest?: Digest
   readonly gold?: Digest
+  readonly goldFindings?: readonly Finding[]
   readonly data?: unknown
   readonly image?: Uint8Array
   readonly measures?: Measures
+  readonly reads?: readonly string[]
+  readonly checked?: readonly string[]
+  readonly places?: Places
   readonly findings: readonly Finding[]
   readonly error?: string
   readonly fault?: "gold" | "lock"
@@ -53,10 +58,16 @@ const drawAll = async (project: Project, tasks: readonly Task[], jobs: number, c
 
 const caseOf = (look: Look): { case?: string } => (look.case === undefined ? {} : { case: look.case })
 
-const resultOf = (task: Task, drawn: Drawn): Result => {
-  const base = { unit: task.unit, look: task.look.id, ...caseOf(task.look), ...(task.gold === undefined ? {} : { gold: task.gold }) }
+const resultOf = (task: Task, drawn: Drawn, held: GoldLook | undefined): Result => {
+  const base = {
+    unit: task.unit,
+    look: task.look.id,
+    ...caseOf(task.look),
+    ...(task.gold === undefined ? {} : { gold: task.gold }),
+    ...(held?.findings === undefined ? {} : { goldFindings: held.findings }),
+  }
   if ("error" in drawn) return { ...base, status: "error", findings: [], error: drawn.error }
-  const status = task.gold === undefined ? "new" : task.gold === drawn.digest ? "same" : "changed"
+  const status = task.gold === undefined ? "new" : task.gold === drawn.digest && sameFindings(held?.findings, drawn.findings) ? "same" : "changed"
   return {
     ...base,
     status,
@@ -65,6 +76,9 @@ const resultOf = (task: Task, drawn: Drawn): Result => {
     ...(drawn.text === undefined ? {} : { data: JSON.parse(drawn.text) as unknown }),
     ...(drawn.image === undefined ? {} : { image: drawn.image }),
     ...(drawn.measures === undefined ? {} : { measures: drawn.measures }),
+    ...(drawn.reads === undefined ? {} : { reads: drawn.reads }),
+    ...(drawn.checked === undefined ? {} : { checked: drawn.checked }),
+    ...(drawn.places === undefined ? {} : { places: drawn.places }),
   }
 }
 
@@ -100,6 +114,7 @@ const sampled = <T>(items: readonly T[], most: number): T[] =>
 export const drawUnits = async (project: Project, units: readonly Unit[], options: DrawOptions): Promise<Sheet[]> => {
   const { adapter } = project.config
   const tasks: Task[] = []
+  const held: (GoldLook | undefined)[] = []
   const every: Look[] = []
   const sheets: (Omit<Sheet, "results"> & { looks: readonly Look[]; failed?: string; fault?: "gold" | "lock" })[] = []
   for (const unit of units) {
@@ -117,7 +132,9 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
       const looks = all.filter((look) => matches(look, options.only) && (options.pick?.(unit, look) ?? true))
       every.push(...all)
       for (const look of looks) {
-        const accepted = goldOf(gold, look)?.data
+        const entry = goldOf(gold, look)
+        const accepted = entry?.data
+        held.push(entry)
         tasks.push({ unit, look, want: options.wantOf?.(unit) ?? options.want, ...(accepted === undefined ? {} : { gold: accepted }) })
       }
       sheets.push({ unit, file, gold, looks })
@@ -132,8 +149,9 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
     throw new SetupError(unmatched(options.only ?? {}, drawing.map((sheet) => sheet.unit), every))
   }
   const jobs = options.jobs ?? project.config.jobs ?? defaultJobs(tasks.length)
+  const since = Date.now()
   const drawn = await drawAll(project, tasks, jobs, options.crew)
-  const results = tasks.map((task, index) => resultOf(task, drawn[index] as Drawn))
+  const results = tasks.map((task, index) => resultOf(task, drawn[index] as Drawn, held[index]))
   const warned = new Set<string>()
   const warn = (line: string): void => {
     if (warned.has(line)) return
@@ -163,6 +181,14 @@ export const drawUnits = async (project: Project, units: readonly Unit[], option
     pruneCache(project.root, project.config.cacheMegabytes ?? defaultCacheMegabytes, needed, warn)
   }
   const byUnit = Map.groupBy(results, (result) => result.unit)
+  if (!filtered) {
+    for (const sheet of sheets) {
+      const mine = byUnit.get(sheet.unit) ?? []
+      if (sheet.failed !== undefined || mine.length === 0 || mine.some((result) => result.status === "error")) continue
+      const files = mine.every((result) => result.reads !== undefined) ? mine.flatMap((result) => result.reads ?? []) : undefined
+      keepReads(project.root, sheet.unit.id, files, since, warn)
+    }
+  }
   return sheets.map(({ looks, failed, fault, ...sheet }): Sheet => {
     if (failed !== undefined) {
       return { ...sheet, results: [{ unit: sheet.unit, look: "*", status: "error", findings: [], error: failed, ...(fault === undefined ? {} : { fault }) }] }

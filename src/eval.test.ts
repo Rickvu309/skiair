@@ -57,7 +57,7 @@ describe("eval's cheap stages", () => {
     const other = project({ "cards/badge.json": unsettled }, exampleDir)
     const result = await run(other, "eval", "shapes/badge")
     expect(result.code).toBe(2)
-    expect(result.err).toBe("unit shapes/badge: the card's rules[a].settledBy names the measure gone, which the card does not have")
+    expect(result.err).toBe("unit shapes/badge: the card's rules[a].settledBy names the measure gone, which the card does not have; name a measure on the card, or a finding as finding:<code>")
   })
 
   it("passes when every unit has no card, and needs units or --changed", async () => {

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { describe, expect, it } from "vitest"
 import { exampleDir, git, node, project } from "./fixture.ts"
-import { acceptGold } from "./gold.ts"
+import { acceptHeld, holdingGold, type Accepted, type Verdict } from "./gold.ts"
 import type { Run } from "./fixture.ts"
 
 const windows = process.platform === "win32"
@@ -94,6 +94,8 @@ describe("the gold's judge round", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "skiair-round-"))
     const file = path.join(dir, "u.gold.json")
     const verdict = (data: string) => [{ look: { id: "a" }, data: `sha256:${data.repeat(64)}` as const }]
+    const acceptGold = (at: string, unit: string, verdicts: readonly Verdict[], by: string, day: string, root: string, accepted: Accepted): boolean =>
+      holdingGold(at, (held) => acceptHeld(held, unit, verdicts, by, day, root, accepted))
     expect(acceptGold(file, "u", verdict("1"), "later", "2026-12-07", dir, { round: 6, rounds: 1 })).toBe(true)
     expect(acceptGold(file, "u", verdict("2"), "earlier", "2026-12-07", dir, { round: 5, rounds: 1 })).toBe(true)
     expect((JSON.parse(readFileSync(file, "utf8")) as { round: number }).round).toBe(6)

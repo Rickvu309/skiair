@@ -2,7 +2,8 @@ import { writeFileSync } from "node:fs"
 import path from "node:path"
 import type { Digest } from "./digest.ts"
 import { asked, evidenceProblems, tampered, writeImages, type Hashes } from "./frozen.ts"
-import { shownCard, shownRule } from "./shown.ts"
+import { shownCard, shownFaults, shownRule } from "./shown.ts"
+import { defaultFaults, regions } from "./fault.ts"
 import type { Answer, Answers, Ask, Card, Judge, Rule, Unit } from "./types.ts"
 
 export type Picture = {
@@ -50,12 +51,17 @@ const briefOf = (planned: Planned, names: readonly string[], asks: readonly Ask[
     "",
     "Answer every question below for each image it lists. The images are PNG files in images/. Do not change them.",
     "",
-    'Return JSON shaped as {"<image>": {"<rule>": {"answer": "yes" | "no" | "n/a", "evidence": "<what you see>"}}}, one answer per image and rule listed.',
+    'Return JSON shaped as {"<image>": {"<rule>": {"answer": "yes" | "no" | "n/a", "evidence": "<what you see>", "fault": {"kind": "<kind>", "at": {"layer": "<name>"} | {"text": "<words>"} | {"region": "<region>"}}}}}, one answer per image and rule listed. Give "fault" only with "no".',
     "",
     '- "n/a" is allowed only on a rule with an "only when" condition, and only when that condition does not hold for the image.',
     "- Evidence is at least five words about what you see in that image. Never repeat evidence word for word across images.",
+    `- A "no" blocks only when it names a fault you can point at: its kind from the list below, and where it is: a layer's name ({"layer": "..."}), a label's words as the image shows them ({"text": "..."}), or a region of the image ({"region": "top left"}; the regions are ${regions.join(", ")}). For something missing, give the words it should show or the layer it belongs in.`,
+    '- A preference is a note, not a fault: a choice a designer could make either way, such as other wording or another layout. Answer "no" without "fault" to leave it as a note. A note is kept and shown, and it does not block.',
+    "- Fault kinds:",
+    ...defaultFaults.map((fault) => `  - ${fault.kind}: ${fault.what}`),
     ...sections.flatMap((section) => {
       const card = shownCard(section[0]?.picture.card as Card)
+      const extra = shownFaults(section[0]?.picture.card as Card)
       const rules = [...new Map(section.flatMap(({ picture }) => picture.rules.map((rule) => [rule.id, shownRule(rule)] as const))).values()]
       return [
         "",
@@ -63,6 +69,7 @@ const briefOf = (planned: Planned, names: readonly string[], asks: readonly Ask[
         "",
         `Job: ${card.job}`,
         ...(card.context === null ? [] : ["", `Context: ${card.context}`]),
+        ...(extra.length === 0 ? [] : ["", "This card adds fault kinds:", ...extra.map((fault) => `  - ${fault.kind}: ${fault.what}`)]),
         "",
         "| rule | question | only when | images |",
         "| --- | --- | --- | --- |",

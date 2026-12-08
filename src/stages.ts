@@ -1,6 +1,8 @@
 import { digest, type Digest } from "./digest.ts"
+import { findingsOutside } from "./gold.ts"
+import { findingOf } from "./card.ts"
 import { outside } from "./measure.ts"
-import { shownCard, shownRule } from "./shown.ts"
+import { shownCard, shownFaults, shownRule } from "./shown.ts"
 import type { Result } from "./run.ts"
 import type { Card, Finding, Measure, Rule, Unit } from "./types.ts"
 
@@ -8,7 +10,7 @@ export type Stage = "draw" | "card" | "findings" | "measures"
 
 export type Break = {
   readonly measure: string
-  readonly problem?: "not measured" | "not a number" | "empty"
+  readonly problem?: "not measured" | "not a number" | "empty" | "not checked"
   readonly value?: number
   readonly index?: number
   readonly min?: number
@@ -75,7 +77,22 @@ export const breaksOf = (card: Card, result: Result): Break[] =>
     })
   })
 
-export const cheapStages = (unit: Unit, card: Card | undefined, results: readonly Result[], problems: readonly string[] = []): Cheap => {
+export type FindingRule = "gold" | "refuse" | "accepting"
+
+const settling = (card: Card | undefined): Set<string> =>
+  new Set((card?.rules ?? []).flatMap((rule) => (rule.settledBy === undefined ? [] : [findingOf(rule.settledBy)]).filter((code) => code !== undefined)))
+
+const blocking = (result: Result, rule: FindingRule, settles: ReadonlySet<string>): readonly Finding[] =>
+  rule === "refuse"
+    ? result.findings
+    : findingsOutside(result.findings, result.goldFindings).filter((finding) => rule === "gold" || settles.has(finding.code))
+
+const uncheckedOf = (card: Card, result: Result): Break[] =>
+  [...new Set(card.rules.flatMap((rule) => (rule.settledBy === undefined ? [] : [findingOf(rule.settledBy)]).filter((code) => code !== undefined)))]
+    .filter((code) => !(result.checked ?? []).includes(code))
+    .map((code) => ({ measure: `finding:${code}`, problem: "not checked" }))
+
+export const cheapStages = (unit: Unit, card: Card | undefined, results: readonly Result[], problems: readonly string[] = [], rule: FindingRule = "refuse"): Cheap => {
   const failed = (stage: Stage, looks: readonly LookFailure[], why: readonly string[] = []): Cheap => ({
     unit,
     status: "failed",
@@ -89,10 +106,11 @@ export const cheapStages = (unit: Unit, card: Card | undefined, results: readonl
   const drawn = results.filter((result) => result.status !== "gone")
   const errors = drawn.filter((result) => result.status === "error")
   if (errors.length > 0) return failed("draw", errors.map((result) => ({ ...lookOf(result), error: result.error ?? "" })))
-  const found = drawn.filter((result) => result.findings.length > 0)
-  if (found.length > 0) return failed("findings", found.map((result) => ({ ...lookOf(result), findings: result.findings })))
+  const settles = settling(card)
+  const found = drawn.map((result) => ({ ...lookOf(result), findings: blocking(result, rule, settles) })).filter((look) => look.findings.length > 0)
+  if (found.length > 0) return failed("findings", found)
   if (card === undefined) return { unit, status: "no card", all: results }
-  const broken = drawn.map((result) => ({ ...lookOf(result), breaks: breaksOf(card, result) })).filter((look) => look.breaks.length > 0)
+  const broken = drawn.map((result) => ({ ...lookOf(result), breaks: [...breaksOf(card, result), ...uncheckedOf(card, result)] })).filter((look) => look.breaks.length > 0)
   if (broken.length > 0) return failed("measures", broken)
   return {
     unit,
@@ -113,6 +131,7 @@ export const cardDigest = (card: Card): Digest =>
     ...shownCard(card),
     rules: byId(card.rules).map((rule) => ({ ...shownRule(rule), settledBy: rule.settledBy ?? null })),
     measures: byId(card.measures).map((measure) => ({ id: measure.id, min: measure.min ?? null, max: measure.max ?? null })),
+    ...(card.faults === undefined || card.faults.length === 0 ? {} : { faults: shownFaults(card) }),
   })
 
 const number = (value: number): string => String(Math.round(value * 1000) / 1000)
@@ -126,6 +145,10 @@ export const breakText = (each: Break): string => {
     .filter((part) => part !== undefined)
     .join(", ")
   const unit = each.unit === undefined ? "" : ` ${each.unit}`
+  if (each.problem === "not checked") {
+    const code = each.measure.slice("finding:".length)
+    return `${name} did not run: the drawing's checked does not list ${code}, so it cannot settle a rule; return checked: [${JSON.stringify(code)}] from draw when the project checks it, or ask judges the rule`
+  }
   if (each.problem === "not measured") return `${name} not measured: the drawing's measures() returns no ${each.measure}; limit ${range}${unit}`
   if (each.problem === "empty") return `${name} is an empty list, so no value meets the limit ${range}${unit}; return the values, or drop the measure from the card`
   if (each.problem === "not a number" || each.value === undefined) return `${name} is not a number; measures() must return finite numbers, limit ${range}${unit}`

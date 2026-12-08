@@ -31,7 +31,7 @@ const fake = (spec) => ({
     const out = {}
     for (const ask of batch.asks) {
       const answer = wanted[ask.rule] ?? "yes"
-      ;(out[ask.image] ??= {})[ask.rule] = { answer, evidence: spec.id + " sees " + ask.rule + " " + answer + " on " + ask.image }
+      ;(out[ask.image] ??= {})[ask.rule] = { answer, evidence: spec.id + " sees " + ask.rule + " " + answer + " on " + ask.image, ...(answer === "no" ? { fault: { kind: "missing", at: { region: "middle" } } } : {}) }
     }
     const flag = path.join(here, "flaked-" + spec.id)
     if (spec.flaky && batch.asks.length > 1 && !existsSync(flag)) {
@@ -117,7 +117,7 @@ describe("the one re-ask", () => {
 describe("accept as the gate", () => {
   it("refuses a finding and a measure outside its limit, and asks no judge", async () => {
     const card = JSON.stringify({ job: "x", rules: [{ id: "a", rule: "Is it good?" }], measures: [{ id: "label-room", what: "room", min: 16, unit: "px" }] })
-    const dir = setup(two, "heldShare: 0,", { "cards/badge.json": card, ...overflowing })
+    const dir = setup(two, 'heldShare: 0, findings: "refuse",', { "cards/badge.json": card, ...overflowing })
     const result = await run(dir, "accept", "shapes/chip", "shapes/badge")
     expect(result.code).toBe(1)
     expect(result.out).toContain("refused  shapes/badge  measure  light  label-room = 11 px, below the limit min 16")
@@ -127,13 +127,14 @@ describe("accept as the gate", () => {
     expect(existsSync(goldPath(dir, "chip"))).toBe(false)
   })
 
-  it("refuses a finding and a broken measure with no judges configured, and accepts a clean unit word for word", async () => {
+  it("keeps a finding for gold, refuses a broken measure with no judges configured, and accepts a clean unit word for word", async () => {
     const card = JSON.stringify({ job: "x", rules: [], measures: [{ id: "label-room", what: "room", min: 16, unit: "px" }] })
     const plain = project({ "cards/badge.json": card, ...overflowing }, exampleDir)
     const refused = await run(plain, "accept", "shapes/chip", "shapes/badge")
     expect(refused.code).toBe(1)
     expect(refused.out).toContain("refused  shapes/badge  measure  light  label-room = 11 px, below the limit min 16")
-    expect(refused.out).toContain("refused  shapes/chip   finding  light  overflow  label needs 119px, the box gives 72px")
+    expect(refused.out).toContain("refused  shapes/chip   measure  light  label-room = -47 px, below the limit min 0")
+    expect(refused.out).not.toContain("finding")
     expect(existsSync(goldPath(plain, "chip"))).toBe(false)
     const clean = project({}, exampleDir)
     expect(await run(clean, "accept", "shapes/badge")).toEqual({ code: 0, out: "accepted  shapes/badge  dark\naccepted  shapes/badge  light\n2 looks accepted, 1 gold files written", err: "" })
@@ -161,19 +162,19 @@ describe("accept as the gate", () => {
     expect(refused.out).toContain("refused  shapes/badge  card    the card has no rules, so no judge can pass it")
   })
 
-  it("refuses a no from both judges, then a split, naming the rule and the dissent", async () => {
+  it("refuses a no from both judges, then one judge's no, naming the rule, the fault and the dissent", async () => {
     const dir = setup(two)
     say(dir, { cheap: { "main-action": "no" }, gate: { "main-action": "no" } })
     const no = await run(dir, "accept", button)
     expect(no.code).toBe(1)
-    expect(no.out).toContain('refused  shapes/button  no  light  main-action: cheap (acme) no, gate (globex) no; "cheap sees main-action no on image-1"')
+    expect(no.out).toContain('refused  shapes/button  no  light  main-action: cheap (acme) no: missing at region "middle", gate (globex) no: missing at region "middle"; "cheap sees main-action no on image-1"')
     expect(existsSync(goldPath(dir, "button"))).toBe(false)
 
     const split = setup(two)
     say(split, { gate: { "label-reads": "no" } })
     const result = await run(split, "accept", button)
     expect(result.code).toBe(1)
-    expect(result.out).toContain("refused  shapes/button  split  dark   label-reads: cheap (acme) yes, gate (globex) no")
+    expect(result.out).toContain('refused  shapes/button  no  dark   label-reads: cheap (acme) yes, gate (globex) no: missing at region "middle"')
   })
 
   it("records an override on each look it accepted, writes judges when judges passed, and never the git user name", async () => {
@@ -183,14 +184,14 @@ describe("accept as the gate", () => {
     expect((await run(dir, "accept", button, "--by", "judges")).code).toBe(2)
     const result = await run(dir, "accept", button, "--by", "Ana")
     expect(result.code).toBe(0)
-    expect(result.out).toContain("overridden  shapes/button  split  light  label-reads: cheap (acme) yes, gate (globex) no")
+    expect(result.out).toContain('overridden  shapes/button  no  light  label-reads: cheap (acme) yes, gate (globex) no: missing at region "middle"')
     expect(result.out).toContain("overridden by Ana, recorded in skiair/shapes/button.gold.json")
     const drawn = JSON.parse((await run(dir, "draw", button, "--json")).out) as { look: string; digest: string }[]
     const looks = gold(dir, "button").looks
     for (const { look, digest } of drawn) {
       expect(looks[look]?.data).toBe(digest)
       expect(looks[look]?.by).toBe("Ana")
-      expect(looks[look]?.overrode?.map((each) => each.reason)).toEqual(["split"])
+      expect(looks[look]?.overrode?.map((each) => each.reason)).toEqual(["no"])
     }
     expect(readdirSync(path.join(dir, "skiair", "shapes")).sort()).toEqual(["button.answers.json", "button.gold.json"])
 
@@ -283,7 +284,7 @@ describe("the answer store", () => {
     const dir = setup(two, "heldShare: 0,", { "cards/badge.json": JSON.stringify(card) })
     say(dir, { cheap: { one: "no" }, gate: { one: "no" } })
     const refused = await run(dir, "accept", "shapes/badge")
-    expect(refused.out).toContain("refused  shapes/badge  no  light  one: cheap (acme) no, gate (globex) no")
+    expect(refused.out).toContain('refused  shapes/badge  no  light  one: cheap (acme) no: missing at region "middle", gate (globex) no: missing at region "middle"')
     expect(refused.out).not.toContain("  two:")
     say(dir, {})
     calls(dir)
@@ -337,6 +338,20 @@ describe("the limits", () => {
       codes.push(`${String(result.code)} ${calls(dir).join(",")}`)
     }
     expect(codes).toEqual(["1 cheap 6,gate 6", "1 cheap 3,gate 3", "1 cheap 3,gate 3", "1 "])
+  })
+
+  it("keeps the answer store to the pictures in gold and drawn now when only accept --look is used", async () => {
+    const dir = setup(two)
+    expect((await run(dir, "accept", button)).code).toBe(0)
+    let from = "#3b82f6"
+    for (const color of ["#111111", "#222222", "#333333"]) {
+      edit(dir, "units/button.json", `"${from}"`, `"${color}"`)
+      from = color
+      expect((await run(dir, "accept", button, "--look", "dark")).code).toBe(0)
+    }
+    const book = JSON.parse(readFileSync(path.join(dir, "skiair", "shapes", "button.answers.json"), "utf8")) as { answers: Record<string, Record<string, unknown>> }
+    const pictures = new Set(Object.values(gold(dir, "button").looks).map((look) => look.data))
+    for (const [judge, looks] of Object.entries(book.answers)) expect(new Set(Object.keys(looks)), judge).toEqual(pictures)
   })
 
   it("keeps the count when the answer file is deleted after a gold, or the gold is reformatted", async () => {

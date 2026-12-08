@@ -5,7 +5,7 @@ import { availableParallelism } from "node:os"
 import { seedFrom } from "./rand.ts"
 import type { Read } from "./sample.ts"
 import { createInterface } from "node:readline/promises"
-import { configNames, loadAt, locateProject, SetupError } from "./config.ts"
+import { commandWords, configNames, loadAt, locateProject, SetupError } from "./config.ts"
 import { startCrew, type Crew } from "./crew.ts"
 import { LockError } from "./gold.ts"
 
@@ -24,6 +24,7 @@ commands:
   accept <units...> --by <name>     accept what the judges refused, as the person who decides; recorded beside the gold
   reach [--base <ref>] --verify     draw every unit and name each changed unit reach missed
   eval <units...> | --changed       good? findings, then the card's measures, then the loop judges in the config
+  eval <units...> --reask-notes     ask the judges again each objection that is a note, such as one stored before 0.4.0
   eval --sample <n> --by <name>     a person answers n stored questions; prints how often each judge agreed
   compare <units...> [--base <ref>] better? each changed look against --base (default HEAD), judged blind in both orders
 
@@ -68,6 +69,7 @@ const parse = (args: readonly string[]) =>
       all: { type: "boolean", default: false },
       by: { type: "string" },
       verify: { type: "boolean", default: false },
+      "reask-notes": { type: "boolean", default: false },
       sample: { type: "string" },
       seed: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
@@ -98,13 +100,16 @@ export const runCli = async (args: readonly string[], io: Io, options: CliOption
   }
   const commands = ["list", "draw", "check", "show", "accept", "reach", "eval", "compare"]
   let crew: Crew | undefined
+  let say = (line: string): string => line
   if (!commands.includes(command)) return refuse(`unknown command ${command}; commands: ${commands.join(", ")}`, `\n\n${usage}`)
   try {
     const jobs = values.jobs === undefined ? undefined : Number(values.jobs)
     if (jobs !== undefined && (!Number.isInteger(jobs) || jobs < 1)) throw new SetupError("--jobs takes a whole number of at least 1")
+    if (values["reask-notes"] && (command !== "eval" || values.sample !== undefined)) throw new SetupError("--reask-notes is for eval: it asks the judges again the objections that are notes")
     const place = locateProject({ cwd, ...optional("root", values.root), ...optional("config", values.config) })
-    crew = command === "list" || (command === "reach" && !values.verify) ? undefined : startCrew(place, Math.min(jobs ?? earlyCrew, earlyCrew, availableParallelism()))
+    crew = command === "list" || (command === "reach" && !values.verify) ? undefined : startCrew(place, values.changed ? 0 : Math.min(jobs ?? earlyCrew, earlyCrew, availableParallelism()))
     const project = await loadAt(place)
+    say = commandWords(project.config.commands)
     const context: Context = {
       project,
       cwd: path.resolve(cwd),
@@ -113,6 +118,7 @@ export const runCli = async (args: readonly string[], io: Io, options: CliOption
       now: options.now ?? (() => new Date()),
       ...optional("jobs", jobs),
       ...optional("crew", crew),
+      say,
     }
     const look = { ...optional("look", values.look), ...optional("case", values.case) }
     const out = optional("out", values.out)
@@ -131,7 +137,9 @@ export const runCli = async (args: readonly string[], io: Io, options: CliOption
       case "compare":
         return await (await import("./compare.ts")).compareUnits(context, { units: rest, base: values.base, seed: seedFrom(values.seed, context.now()), ...look })
       case "eval":
-        if (values.sample === undefined) return await (await import("./loop.ts")).evaluateLoop(context, { units: rest, changed: values.changed, base: values.base, ...look })
+        if (values.sample === undefined) {
+          return await (await import("./loop.ts")).evaluateLoop(context, { units: rest, changed: values.changed, base: values.base, reaskNotes: values["reask-notes"], ...look })
+        }
         if (values.by === undefined) throw new SetupError("eval --sample needs --by <name>, the person who answers")
         if (options.read === undefined && process.stdin.isTTY !== true) {
           throw new SetupError("eval --sample asks a person at a terminal, and stdin is not one; give the command to a person to run in their terminal")
@@ -162,7 +170,7 @@ export const runCli = async (args: readonly string[], io: Io, options: CliOption
       if (values.json) io.out(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }, null, 2))
       throw error
     }
-    return refuse(error.message)
+    return refuse(say(error.message))
   } finally {
     await crew?.close()
   }
