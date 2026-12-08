@@ -9,6 +9,16 @@ export class SetupError extends Error {}
 
 export type Project = { readonly root: string; readonly file: string; readonly config: Config }
 
+export const commandWords =
+  (commands: Config["commands"]) =>
+  (line: string): string =>
+    commands === undefined
+      ? line
+      : line.replace(/(?<![\w./-])skiair (list|draw|check|show|accept|reach|eval|compare)\b/g, (whole, name: string) => {
+          const named = commands[name as keyof typeof commands]
+          return named ?? (commands.skiair === undefined ? whole : `${commands.skiair} ${name}`)
+        })
+
 const typeScriptRule =
   "A .ts config or adapter loads through Node's own type stripping (Node 24 or newer): use only erasable syntax (no enum, namespace or constructor parameter properties) and import other .ts files with their .ts extension. Otherwise compile the adapter and write skiair.config.mjs that imports the compiled file."
 
@@ -27,7 +37,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const withoutNulls = (record: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> =>
   Object.fromEntries(Object.entries(record).filter(([key, value]) => !(value === null && keys.includes(key))))
 
-const optionalTop = ["judges", "minVendors", "heldShare", "plants", "concurrency", "jobs", "cacheMegabytes", "timeoutSeconds", "gold"]
+const optionalTop = ["judges", "minVendors", "heldShare", "plants", "concurrency", "jobs", "cacheMegabytes", "timeoutSeconds", "gold", "findings", "commands"]
+
+export const commandNames = ["list", "draw", "check", "show", "accept", "reach", "eval", "compare"] as const
 const optionalAdapter = ["goldPath", "card", "reach"]
 const optionalJudge = ["maxImages", "loop", "compare", "model"]
 
@@ -61,6 +73,19 @@ const parseConfig = (file: string, loaded: unknown): Config => {
   }
   const leaving = (gold as readonly string[] | undefined)?.find((glob) => glob.split(/[\\/]/).includes(".."))
   if (leaving !== undefined) throw new SetupError(`${file}: the gold glob ${leaving} holds "..", so it can reach outside the root; name the folders inside the root where gold lives`)
+  const findings = config["findings"]
+  if (findings !== undefined && findings !== "gold" && findings !== "refuse") {
+    throw new SetupError(`${file}: findings must be "gold", which keeps a look's findings in its gold, or "refuse", which refuses every finding; got ${JSON.stringify(findings)}`)
+  }
+  const commands = config["commands"]
+  if (commands !== undefined) {
+    const names: readonly string[] = ["skiair", ...commandNames]
+    if (!isRecord(commands)) throw new SetupError(`${file}: commands must be an object such as { accept: "pnpm skiair:accept" }`)
+    for (const [name, words] of Object.entries(commands)) {
+      if (!names.includes(name)) throw new SetupError(`${file}: commands names ${name}, which is not ${names.join(", ")}`)
+      if (typeof words !== "string" || words.trim() === "" || words.includes("\n")) throw new SetupError(`${file}: commands.${name} must be the words a person types on one line, such as "pnpm skiair:${name}"; got ${JSON.stringify(words)}`)
+    }
+  }
   const plants = config["plants"]
   if (plants !== undefined && (!Array.isArray(plants) || plants.some((plant) => !isRecord(plant) || typeof plant["id"] !== "string" || plant["id"] === "" || !isFunction(plant["damage"])))) {
     throw new SetupError(`${file}: plants must be a list of { id, damage }, each damage a function`)

@@ -31,7 +31,7 @@ export const evaluateLoop = async (context: Context, options: EvalOptions): Prom
   const only = { ...(options.look === undefined ? {} : { look: options.look }), ...(options.case === undefined ? {} : { case: options.case }) }
   const note = loop.length === 0 || ready[0] === undefined ? undefined : unignored(context.project.root, goldFile(context.project.root, context.project.config.adapter, ready[0].unit))
   if (note !== undefined) warnings.add(note)
-  const judged = loop.length === 0 || ready.length === 0 ? undefined : await judgeUnits(context, ready, { judges: loop, minVendors }, only, warnings)
+  const judged = loop.length === 0 || ready.length === 0 ? undefined : await judgeUnits(context, ready, { judges: loop, minVendors, reaskNotes: options.reaskNotes === true }, only, warnings)
   const used = new Map([...(judged?.rounds ?? [])].map(([unit, taken]) => [unit.id, taken.used] as const))
   const spent = (judged?.spent ?? []).map((unit) => unit.id)
   const asks = ready.reduce((sum, each) => sum + each.asks.length, 0)

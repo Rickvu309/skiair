@@ -2,14 +2,14 @@ import { spawnSync } from "node:child_process"
 import { globSync } from "node:fs"
 import path from "node:path"
 import { SetupError } from "./config.ts"
-import { create, readText, realPath, remove, replace, sameText, shownPath } from "./files.ts"
+import { readText, realPath, remove, replace, sameText, shownPath } from "./files.ts"
 import { lockGold } from "./lock.ts"
 import { isRecord } from "./diff.ts"
 import type { Digest } from "./digest.ts"
-import type { Adapter, Look, Unit } from "./types.ts"
+import type { Adapter, Finding, Look, Unit } from "./types.ts"
 
 export type Overridden = { readonly reason: string; readonly look?: string; readonly case?: string; readonly detail: string }
-export type GoldLook = { readonly data: Digest; readonly by: string; readonly at: string; readonly overrode?: readonly Overridden[] }
+export type GoldLook = { readonly data: Digest; readonly by: string; readonly at: string; readonly findings?: readonly Finding[]; readonly overrode?: readonly Overridden[] }
 type Looks = Readonly<Record<string, GoldLook>>
 export type Accepted = {
   readonly card?: Digest
@@ -83,6 +83,9 @@ const looksProblem = (looks: unknown): boolean =>
       !digestShape.test(look["data"]) ||
       typeof look["by"] !== "string" ||
       typeof look["at"] !== "string" ||
+      (look["findings"] !== undefined &&
+        (!Array.isArray(look["findings"]) ||
+          look["findings"].some((each) => !isRecord(each) || typeof each["code"] !== "string" || typeof each["message"] !== "string" || (each["at"] !== undefined && typeof each["at"] !== "string")))) ||
       (look["overrode"] !== undefined && (!Array.isArray(look["overrode"]) || look["overrode"].some((each) => !isRecord(each) || typeof each["detail"] !== "string"))),
   )
 
@@ -143,11 +146,34 @@ export const goldEntries = (gold: Gold | undefined): GoldEntry[] => [
 
 const record = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
 
+const findingKey = (finding: Finding): string => JSON.stringify([finding.code, finding.at ?? "", finding.message])
+
+export const sortedFindings = (findings: readonly Finding[]): Finding[] =>
+  [...findings]
+    .map(({ code, message, at }) => ({ code, message, ...(at === undefined ? {} : { at }) }))
+    .sort((a, b) => (findingKey(a) < findingKey(b) ? -1 : findingKey(a) > findingKey(b) ? 1 : 0))
+
+export const sameFindings = (a: readonly Finding[] | undefined, b: readonly Finding[] | undefined): boolean =>
+  JSON.stringify(sortedFindings(a ?? []).map(findingKey)) === JSON.stringify(sortedFindings(b ?? []).map(findingKey))
+
+export const findingsOutside = (findings: readonly Finding[], gold: readonly Finding[] | undefined): Finding[] => {
+  const held = new Set((gold ?? []).map(findingKey))
+  return findings.filter((finding) => !held.has(findingKey(finding)))
+}
+
 const sorted = (looks: Looks): Record<string, GoldLook> => {
   const out = record<GoldLook>()
   for (const id of Object.keys(looks).sort()) {
     const look = looks[id]
-    if (look !== undefined) out[id] = { data: look.data, by: look.by, at: look.at, ...(look.overrode === undefined ? {} : { overrode: look.overrode }) }
+    if (look !== undefined) {
+      out[id] = {
+        data: look.data,
+        by: look.by,
+        at: look.at,
+        ...(look.findings === undefined || look.findings.length === 0 ? {} : { findings: sortedFindings(look.findings) }),
+        ...(look.overrode === undefined ? {} : { overrode: look.overrode }),
+      }
+    }
   }
   return out
 }
@@ -183,8 +209,10 @@ export const goldText = (gold: Gold): string => {
 export const besideGold = (gold: string, kind: string): string => `${gold.endsWith(".gold.json") ? gold.slice(0, -".gold.json".length) : gold}.${kind}.json`
 
 
-export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined): boolean => {
-  return lockGold(gold, () => {
+export type Held = { readonly gold: string }
+
+export const updateBeside = (root: string, gold: string, file: string, next: (before: string | undefined) => string | null | undefined, held?: Held): boolean => {
+  const work = (): boolean => {
     const before = readText(root, file)
     const text = next(before)
     if (text === undefined || (text !== null && sameText(text, before))) return false
@@ -193,43 +221,34 @@ export const updateBeside = (root: string, gold: string, file: string, next: (be
       remove(root, file)
     } else replace(root, file, text)
     return true
-  })
+  }
+  return held?.gold === gold ? work() : lockGold(gold, work)
 }
 
-export type Verdict = { readonly look: Look; readonly data: Digest | undefined; readonly overrode?: readonly Overridden[] }
+export const holdingGold = <T>(file: string, work: (held: Held) => T): T => lockGold(file, () => work({ gold: file }))
+
+export const acceptHeld = (held: Held, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
+  const file = held.gold
+  const before = readText(root, file)
+  const text = goldText(merged(unit, before === undefined ? undefined : goldIn(file, before, unit, root), verdicts, by, at, accepted))
+  if (sameText(text, before)) return false
+  replace(root, file, text)
+  return true
+}
+
+export type Verdict = { readonly look: Look; readonly data: Digest | undefined; readonly findings?: readonly Finding[]; readonly overrode?: readonly Overridden[] }
 
 const merged = (unit: string, gold: Gold | undefined, verdicts: readonly Verdict[], by: string, at: string, accepted: Accepted): Gold => {
   const named = (look: Look): boolean => verdicts.some((verdict) => verdict.look.id === look.id && verdict.look.case === look.case)
   const kept = goldEntries(gold).filter((entry) => !named(entry.look))
-  const fresh = verdicts.flatMap(({ look, data, overrode }): GoldEntry[] => {
+  const fresh = verdicts.flatMap(({ look, data, findings, overrode }): GoldEntry[] => {
     if (data === undefined) return []
     const old = goldOf(gold, look)
-    return [{ look, gold: old !== undefined && old.data === data && overrode === undefined ? old : { data, by, at, ...(overrode === undefined ? {} : { overrode }) } }]
+    const kept = old !== undefined && old.data === data && sameFindings(old.findings, findings) && overrode === undefined
+    return [{ look, gold: kept ? old : { data, by, at, ...(findings === undefined || findings.length === 0 ? {} : { findings }), ...(overrode === undefined ? {} : { overrode }) } }]
   })
   const round = accepted.round === undefined ? undefined : Math.max(accepted.round, gold?.round ?? 0)
   return { ...accepted, ...(round === undefined ? {} : { round }), ...goldFrom(unit, [...kept, ...fresh]) }
-}
-
-export const acceptGold = (file: string, unit: string, verdicts: readonly Verdict[], by: string, at: string, root: string, accepted: Accepted = {}): boolean => {
-  const next = (): { readonly text: string; readonly existed: boolean } | undefined => {
-    const before = readText(root, file)
-    const text = goldText(merged(unit, before === undefined ? undefined : goldIn(file, before, unit, root), verdicts, by, at, accepted))
-    return sameText(text, before) ? undefined : { text, existed: before !== undefined }
-  }
-  const first = next()
-  if (first === undefined) return false
-  if (!first.existed && create(file, first.text)) return true
-  return lockGold(file, () => {
-    for (;;) {
-      const again = next()
-      if (again === undefined) return false
-      if (again.existed) {
-        replace(root, file, again.text)
-        return true
-      }
-      if (create(file, again.text)) return true
-    }
-  })
 }
 
 export const dropGold = (root: string, file: string): void => lockGold(file, () => remove(root, file))

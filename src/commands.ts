@@ -7,12 +7,17 @@ import { configName, SetupError, type Project } from "./config.ts"
 import { changes } from "./diff.ts"
 import type { Crew } from "./crew.ts"
 import type { Want } from "./draw.ts"
-import { defaultGold, goldEntries, goldFiles, goldMarker, strayGold } from "./gold.ts"
+import { defaultGold, goldEntries, goldFile, goldFiles, goldMarker, sameFindings, strayGold } from "./gold.ts"
+import { readBook } from "./answers.ts"
+import { faultText } from "./fault.ts"
+import { heldRules, heldShareOf } from "./held.ts"
+import { ruleKey } from "./shown.ts"
+import { noteOf } from "./tally.ts"
 import { checkedLooks, drawUnits, type Only, type Result, type Sheet, type Status } from "./run.ts"
-import { changedScope, selectUnits, type Scope } from "./select.ts"
+import { changedInCheckout, changedScope, selectUnits, type Scope } from "./select.ts"
 import { parseCard } from "./card.ts"
 import { cardDigest } from "./stages.ts"
-import type { Look, Unit } from "./types.ts"
+import type { Finding, Look, Unit } from "./types.ts"
 
 export type Io = { readonly out: (line: string) => void; readonly err: (line: string) => void }
 export type Context = {
@@ -23,6 +28,7 @@ export type Context = {
   readonly now: () => Date
   readonly jobs?: number
   readonly crew?: Crew
+  readonly say?: (line: string) => string
 }
 
 const shown = 20
@@ -51,8 +57,16 @@ export const emit = (context: Context, data: unknown, lines: () => readonly stri
   if (context.json) {
     const object = typeof data === "object" && data !== null && !Array.isArray(data)
     context.io.out(JSON.stringify(object && warned.length > 0 ? { ...data, warnings: warned } : data, null, 2))
-  } else for (const line of lines()) context.io.out(line)
-  for (const line of warned) context.io.err(`warning: ${line}`)
+  } else for (const line of lines()) context.io.out(context.say?.(line) ?? line)
+  for (const line of warned) context.io.err(`warning: ${context.say?.(line) ?? line}`)
+}
+
+export const emitList = (context: Context, items: readonly unknown[], lines: () => readonly string[], warnings?: ReadonlySet<string>): void => {
+  if (!context.json) return emit(context, items, lines, warnings)
+  context.io.out(items.length === 0 ? "[]" : "[")
+  items.forEach((item, index) => context.io.out(`${JSON.stringify(item, null, 2).replaceAll(/^/gm, "  ")}${index < items.length - 1 ? "," : ""}`))
+  if (items.length > 0) context.io.out("]")
+  for (const line of warnings ?? []) context.io.err(`warning: ${context.say?.(line) ?? line}`)
 }
 
 export const allUnits = async (project: Project): Promise<readonly Unit[]> => {
@@ -170,19 +184,23 @@ export const draw = async (context: Context, options: DrawOptions): Promise<numb
       ])
     }
   }
-  emit(
+  emitList(
     context,
-    found.map((result) => ({ ...plain(result), data: result.data, files: written.get(result) ?? [] })),
+    found.map((result) => ({ ...plain(result), ...(result.reads === undefined ? {} : { reads: result.reads }), data: result.data, files: written.get(result) ?? [] })),
     () =>
       found.flatMap((result) => [
         columns([[result.unit.id, ...named(result), short(result.digest), result.status, result.error ?? ""]])[0] ?? "",
         ...findingLines(result),
+        ...(result.reads === undefined ? [] : [`  reads ${result.reads.length === 0 ? "no file" : result.reads.join(", ")}`]),
         ...(written.get(result) ?? []).map((file) => `  wrote ${shownPath(context.cwd, file) || file}`),
       ]),
     warnings,
   )
   const failed = unitsWith(found, ["error"])
-  if (!context.json) for (const line of fixLines(found, (ids) => `draw ${quoted(ids)}`)) context.io.err(line.replace(/: skiair (.*)$/, " `skiair $1`"))
+  if (!context.json) for (const line of fixLines(found, (ids) => `draw ${quoted(ids)}`)) {
+      const shown = line.replace(/: skiair (.*)$/, " `skiair $1`")
+      context.io.err(context.say?.(shown) ?? shown)
+    }
   return failed.length > 0 ? 1 : 0
 }
 
@@ -216,8 +234,8 @@ export const strayLine = (project: Project, stray: { file: string; unit: string 
 const narrowing = (only: Only): string =>
   `${only.look === undefined ? "" : ` --look ${arg(only.look)}`}${only.case === undefined ? "" : ` --case ${arg(only.case)}`}`
 
-const scoped = (ids: readonly string[], options: CheckOptions, whole: string): string =>
-  ids.length <= 10
+const scoped = (ids: readonly string[], options: CheckOptions, whole: string, dirty: () => boolean): string =>
+  ids.length <= 10 || (options.units.length === 0 && dirty())
     ? ` ${quoted(ids)}`
     : options.changed
       ? ` --changed${options.base === "HEAD" ? "" : ` --base ${arg(options.base)}`}`
@@ -225,10 +243,22 @@ const scoped = (ids: readonly string[], options: CheckOptions, whole: string): s
         ? ` ${quoted(options.units)}`
         : whole
 
+const broadWhy = (ids: readonly string[], options: CheckOptions, whole: string, dirty: () => boolean): string[] =>
+  ids.length > 10 && options.units.length === 0 && (options.changed || whole !== "") && dirty()
+    ? [
+        `  (not ${options.changed ? "--changed" : whole.trim()}: the checkout has changes that are not committed, which can be another agent's, and ${options.changed ? "--changed" : whole.trim()} would accept their units too)`,
+      ]
+    : []
+
 const scopeLines = (scope: Scope | undefined, units: number, changed: number): string[] =>
   scope === undefined || scope.files.length === 0
     ? []
-    : scope.note !== undefined
+    : scope.read !== undefined
+      ? [
+          `reads named ${String(scope.read)} ${scope.read === 1 ? "unit" : "units"}, reach named ${String(units - scope.read - (scope.gold ?? 0))} more${scope.gold ? ` and ${String(scope.gold)} more had a changed gold file` : ""}; ${String(changed)} of them changed`,
+          ...(scope.note === undefined ? [] : [scope.note]),
+        ]
+      : scope.note !== undefined
       ? [scope.note]
       : scope.named === undefined
         ? []
@@ -284,6 +314,8 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
   const counted = units.length + new Set(lost.map((stray) => stray.unit)).size
   const reachLines = scopeLines(scope, units.length, unitsWith(found, ["changed", "new", "gone"]).length)
   const outside = await unlisted
+  let uncommitted: boolean | undefined
+  const dirty = (): boolean => (uncommitted ??= changedInCheckout(project.root))
   if (outside.length > 0) {
     warnings.add(
       `${outside.slice(0, 3).join(", ")}${outside.length > 3 ? ` and ${String(outside.length - 3)} more` : ""} ${outside.length === 1 ? "holds" : "hold"} skiair gold outside the gold globs (${(project.config.gold ?? defaultGold).join(", ")}), so check cannot see ${outside.length === 1 ? "it" : "them"}; add ${outside.length === 1 ? "its" : "their"} folder to gold in the config, or delete ${outside.length === 1 ? "it" : "them"}`,
@@ -298,7 +330,7 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
       summary: Object.fromEntries(summary),
     },
     () => [
-      ...columns(acting.map((result) => (result.status === "card" ? ["card", result.unit.id, "its card changed since the gold"] : [result.status, result.unit.id, ...named(result), result.error ?? ""]))),
+      ...columns(acting.map((result) => (result.status === "card" ? ["card", result.unit.id, "its card changed since the gold"] : [result.status, result.unit.id, ...named(result), result.status === "changed" && result.gold === result.digest ? "findings only, data same as gold" : (result.error ?? "")]))),
       scope !== undefined && counted === 0
         ? `no unit reached by ${String(scope.files.length)} changed files`
         : `${String(found.filter((result) => result.status !== "card").length)} drawings in ${String(counted)} units: ${acting.length === 0 ? "all same as gold" : summary.map(([status, total]) => `${String(total)} ${status === "card" ? "card changed" : status}`).join(", ")}`,
@@ -306,9 +338,9 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
       ...unitsWith(found, ["changed"])
         .slice(0, 1)
         .map((id) => `see what changed: skiair show ${arg(id)}`),
-      ...(fresh.length > 0 ? [`make it gold: skiair accept${scoped(fresh, options, " --all")}${narrowing(options)}`] : []),
+      ...(fresh.length > 0 ? [`make it gold: skiair accept${scoped(fresh, options, " --all", dirty)}${narrowing(options)}`, ...broadWhy(fresh, options, " --all", dirty)] : []),
       ...(gone.length > 0 ? [`drop the gold of what is gone: skiair accept ${quoted(gone)}`] : []),
-      ...fixLines(found, (ids) => `check${scoped(ids, options, "")}`),
+      ...fixLines(found, (ids) => `check${scoped(ids, options, "", () => false)}`),
     ],
     warnings,
   )
@@ -317,18 +349,23 @@ export const check = async (context: Context, options: CheckOptions): Promise<nu
 
 export type ShowOptions = Only & { readonly unit: string | undefined; readonly out?: string }
 
-const showLines = (
-  result: Result,
-  diff: ReturnType<typeof changes> | undefined,
-  written: readonly string[],
-): string[] => {
+const findingText = (finding: Finding): string => `${finding.code}  ${finding.message}${finding.at === undefined ? "" : ` (at ${finding.at})`}`
+
+const findingRows = (result: Result): string[] => {
+  const gold = result.goldFindings ?? []
+  const now = result.findings
+  if (sameFindings(gold, now)) return gold.map((finding) => `  finding in gold  ${findingText(finding)}`)
+  return [...gold.map((finding) => `  finding in gold  ${findingText(finding)}`), ...now.map((finding) => `  finding now      ${findingText(finding)}`)]
+}
+
+const showLines = (result: Result, diff: ReturnType<typeof changes> | undefined, written: readonly string[]): string[] => {
   const head = [result.unit.id, ...named(result)].join("  ")
   const id = arg(result.unit.id)
   switch (result.status) {
     case "same":
-      return [`${head}  same as gold`, ...written]
+      return [`${head}  same as gold`, ...findingRows(result), ...written]
     case "new":
-      return [`${head}  new, no gold yet`, ...written, `make it gold: skiair accept ${id}`]
+      return [`${head}  new, no gold yet`, ...findingRows(result), ...written]
     case "gone":
       return [`${head}  gone, the gold has a look the adapter no longer draws; drop it with: skiair accept ${id}`]
     case "error":
@@ -336,21 +373,52 @@ const showLines = (
     case "changed":
       break
   }
-  const lines = [`${head}  changed  ${short(result.gold)} -> ${short(result.digest)}`]
-  if (diff === undefined) {
-    return [
-      ...lines,
-      ...written,
-      `  the gold drawing is not in .skiair/cache; to cache it, check out the commit that accepted it and run: skiair draw ${id}`,
-    ]
-  }
   return [
-    ...lines,
-    ...diff.slice(0, shown).map((change) => `  ${change.path}: ${value(change.before)} -> ${value(change.after)}`),
-    ...(diff.length > shown ? [`  and ${String(diff.length - shown)} more`] : []),
+    result.gold === result.digest ? `${head}  changed findings, data same as gold` : `${head}  changed  ${short(result.gold)} -> ${short(result.digest)}`,
+    ...findingRows(result),
+    ...(diff ?? []).slice(0, shown).map((change) => `  ${change.path}: ${value(change.before)} -> ${value(change.after)}`),
+    ...(diff !== undefined && diff.length > shown ? [`  and ${String(diff.length - shown)} more`] : []),
     ...written,
-    `make it gold: skiair accept ${id}${flags(result)}`,
   ]
+}
+
+const showEnd = (reports: readonly { readonly result: Result; readonly diff: ReturnType<typeof changes> | undefined }[]): string[] => {
+  const moved = reports.filter(({ result }) => result.status === "changed" || result.status === "new")
+  const first = moved[0]?.result
+  if (first === undefined) return []
+  const id = arg(first.unit.id)
+  const uncached = moved.filter(({ result, diff }) => result.status === "changed" && diff === undefined).length
+  return [
+    ...(uncached === 0
+      ? []
+      : [
+          uncached === 1
+            ? `the gold drawing is not in .skiair/cache; to cache it, check out the commit that accepted it and run: skiair draw ${id}`
+            : `the gold drawings of ${String(uncached)} looks are not in .skiair/cache; to cache them, check out the commit that accepted them and run: skiair draw ${id}`,
+        ]),
+    `make it gold: skiair accept ${id}${moved.length === 1 ? flags(first) : ""}`,
+  ]
+}
+
+const objections = (context: Context, unit: Unit): ((digest: string | undefined) => string[]) => {
+  const { root, config } = context.project
+  const card = parseCard(unit, config.adapter.card?.(unit))
+  if (card === undefined) return () => []
+  const asked = card.rules.filter((rule) => rule.settledBy === undefined)
+  const held = heldRules(asked, heldShareOf(config, configName(context.project)))
+  const keys = new Set<string>(asked.filter((rule) => !held.has(rule.id)).map((rule) => ruleKey(card, rule)))
+  const book = readBook(goldFile(root, config.adapter, unit), unit.id, root)
+  return (digest) =>
+    digest === undefined
+      ? []
+      : Object.entries(book.answers)
+          .filter(([judge]) => !judge.startsWith("person."))
+          .flatMap(([judge, looks]) =>
+            Object.entries(looks[digest] ?? {}).flatMap(([key, stored]) => {
+              if (!keys.has(key) || stored.answer !== "no") return []
+              return [stored.fault === undefined ? `  note  ${judge}  ${stored.rule}  ${noteOf(stored) ?? ""}: ${stored.evidence}` : `  fault  ${judge}  ${stored.rule}  ${faultText(stored.fault)}: ${stored.evidence}`]
+            }),
+          )
 }
 
 export const show = async (context: Context, options: ShowOptions): Promise<number> => {
@@ -361,11 +429,12 @@ export const show = async (context: Context, options: ShowOptions): Promise<numb
   const warnings = new Set<string>()
   const warn = (line: string): void => void warnings.add(line)
   const found = results(await drawn(context, units, options, { data: true, images: out === undefined ? "none" : "unless-same" }, warnings))
+  const objected = new Map(units.map((unit) => [unit, objections(context, unit)] as const))
   const reports = found.map((result) => {
     const before = result.gold === undefined || result.status !== "changed" ? undefined : cachedData(root, result.gold, warn)
     const diff = result.status === "changed" && before !== undefined ? changes(before, result.data) : undefined
     const files: string[] = []
-    const notes: string[] = []
+    const notes: string[] = [...(objected.get(result.unit)?.(result.digest) ?? [])]
     if (out !== undefined && result.digest !== undefined && result.status !== "same") {
       const base = outBase(out, result)
       if (result.image === undefined) notes.push("  the adapter draws no image for this unit")
@@ -388,9 +457,7 @@ export const show = async (context: Context, options: ShowOptions): Promise<numb
       files,
     })),
     () =>
-      reports.flatMap(({ result, diff, files, notes }) => [
-        ...showLines(result, diff, [...files.map((file) => `  wrote ${file}`), ...notes]),
-      ]),
+      [...reports.flatMap(({ result, diff, files, notes }) => showLines(result, diff, [...files.map((file) => `  wrote ${file}`), ...notes])), ...showEnd(reports)],
     warnings,
   )
   return found.some((result) => result.status !== "same") ? 1 : 0

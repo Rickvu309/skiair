@@ -1,14 +1,15 @@
-import { parseCard } from "./card.ts"
+import { findingOf, parseCard } from "./card.ts"
 import { SetupError } from "./config.ts"
 import { allUnits, columns, quoted, type Context } from "./commands.ts"
 import { drawUnits, type Only } from "./run.ts"
 import { changedScope, selectUnits } from "./select.ts"
 import { breakText, cheapStages, type Cheap, type LookFailure } from "./stages.ts"
-import type { PairState } from "./tally.ts"
+import { fromBefore, noteOf, type Given, type PairState } from "./tally.ts"
+import { faultText } from "./fault.ts"
 import type { Judged, Pair } from "./judging.ts"
 import type { Card, Unit } from "./types.ts"
 
-export type EvalOptions = Only & { readonly units: readonly string[]; readonly changed: boolean; readonly base: string }
+export type EvalOptions = Only & { readonly units: readonly string[]; readonly changed: boolean; readonly base: string; readonly reaskNotes?: boolean }
 
 const cardOf = (context: Context, unit: Unit): Card | Error | undefined => {
   let raw: unknown
@@ -38,13 +39,15 @@ const failureRows = (cheap: Extract<Cheap, { status: "failed" }>): string[][] =>
   ]),
 ]
 
+const known = (results: readonly { readonly findings: readonly unknown[] }[]): number => results.reduce((sum, result) => sum + result.findings.length, 0)
+
 const passedRow = (cheap: Extract<Cheap, { status: "ready" }>): string[] => [
   cheap.unit.id,
   "passed",
   [
-    `${count(cheap.results.length, "look")}: no findings`,
+    `${count(cheap.results.length, "look")}: ${known(cheap.results) === 0 ? "no findings" : `no finding gold lacks, ${count(known(cheap.results), "finding")} gold holds`}`,
     `${count(cheap.measures.length, "measure")} within limits`,
-    `${count(cheap.settled.length, "rule")} settled by measures`,
+    `${count(cheap.settled.length, "rule")} settled by ${cheap.card.rules.some((rule) => rule.settledBy !== undefined && findingOf(rule.settledBy) !== undefined) ? "checks" : "measures"}`,
   ].join(", "),
 ]
 
@@ -102,27 +105,38 @@ export const cheapPass = async (context: Context, options: EvalOptions, warnings
   const sheets = await drawUnits(project, drawing, {
     only: options,
     want: { data: false, images },
-    wantOf: (unit) => ({ data: false, images, measures: carded(unit) }),
+    wantOf: (unit) => ({ data: false, images, measures: carded(unit), places: carded(unit) && (project.config.judges ?? []).length > 0 }),
     warn: (line) => warnings?.add(line),
     ...(context.jobs === undefined ? {} : { jobs: context.jobs }),
     ...(context.crew === undefined ? {} : { crew: context.crew }),
   })
   const byUnit = new Map(sheets.map((sheet) => [sheet.unit, sheet.results]))
+  const policy = project.config.findings ?? "gold"
+  const rule = policy === "refuse" ? "refuse" : accepting === undefined ? "gold" : "accepting"
   return units.map((unit): Cheap => {
     const card = cards.get(unit)
-    if (card instanceof Error) return cheapStages(unit, undefined, byUnit.get(unit) ?? [], [`the adapter's card() failed: ${card.message}`])
-    return cheapStages(unit, card, byUnit.get(unit) ?? [])
+    if (card instanceof Error) return cheapStages(unit, undefined, byUnit.get(unit) ?? [], [`the adapter's card() failed: ${card.message}`], rule)
+    return cheapStages(unit, card, byUnit.get(unit) ?? [], [], rule)
   })
 }
 
-const answerLines = (pair: Pair): string[] =>
-  pair.answers.map((given) =>
-    given.answer === undefined
-      ? `    ${given.judge} (${given.vendor})  no answer`
-      : `    ${given.judge} (${given.vendor})  ${given.answer.answer}  ${given.answer.evidence}`,
-  )
+const answerLine = (given: Given): string => {
+  const answer = given.answer
+  if (answer === undefined) return `    ${given.judge} (${given.vendor})  no answer`
+  const said = answer.answer !== "no" ? answer.answer : answer.fault !== undefined ? `no: ${faultText(answer.fault)}` : `no, a note: ${noteOf(answer) ?? ""}`
+  return `    ${given.judge} (${given.vendor})  ${said}  ${answer.evidence}`
+}
 
-const stateOrder: readonly PairState[] = ["pass", "provisional", "split", "no", "unanswered"]
+const stateOrder: readonly PairState[] = ["pass", "provisional", "no", "unanswered"]
+
+const pairDetail = (pair: Pair): string[] => {
+  if (pair.state === "no") return [`  no  ${pair.rule}`, ...pair.answers.map(answerLine)]
+  if (pair.answers.some((given) => noteOf(given.answer) !== undefined)) return [`  note  ${pair.rule}`, ...pair.answers.map(answerLine)]
+  const values = new Set(pair.answers.flatMap((given) => (given.answer === undefined ? [] : [given.answer.answer])))
+  if (values.size < 2) return []
+  return [`  yes and n/a agree  ${pair.rule}  ${pair.answers.flatMap((given) => (given.answer === undefined ? [] : [`${given.judge} (${given.vendor}) ${given.answer.answer}`])).join(", ")}`]
+}
+
 
 export const failedLines = (judged: Judged, command: string): string[] =>
   judged.reports.flatMap((report) => {
@@ -151,7 +165,14 @@ export const judgedLines = (judged: Judged): string[] => {
       const vendors = [...new Set(provisional[0]?.answers.map((given) => given.vendor))].join(", ")
       lines.push(`  provisional, one vendor (${vendors}): ${provisional.map((pair) => pair.rule).join(", ")}`)
     }
-    for (const pair of pairs.filter((each) => each.state === "split" || each.state === "no")) lines.push(`  ${pair.state}  ${pair.rule}`, ...answerLines(pair))
+    for (const pair of pairs) lines.push(...pairDetail(pair))
+  }
+  const legacy = judged.pairs.filter((pair) => pair.answers.some((given) => fromBefore(given.answer)))
+  if (legacy.length > 0) {
+    const total = legacy.reduce((sum, pair) => sum + pair.answers.filter((given) => fromBefore(given.answer)).length, 0)
+    lines.push(
+      `${count(total, "objection")} ${total === 1 ? "was" : "were"} stored before 0.4.0 with no fault kind, so ${total === 1 ? "it is a note" : "they are notes"}; to have them judged again: skiair eval ${quoted([...new Set(legacy.map((pair) => pair.unit))])} --reask-notes`,
+    )
   }
   const asked = judged.reports.reduce((sum, report) => sum + report.asked, 0)
   if (judged.pairs.length > 0 || asked > 0 || judged.reports.some((report) => report.failed.length > 0)) {

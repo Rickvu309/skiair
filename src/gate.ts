@@ -4,15 +4,17 @@ import { ruleKey } from "./shown.ts"
 import { allUnits, columns, emit, fixLines, named, order, plain, quoted, strayLine, strays, type Context } from "./commands.ts"
 import { configName, SetupError } from "./config.ts"
 import { cheapPass, count, failedLines } from "./eval.ts"
-import { acceptGold, dropGold, goldFile, LockError, readGold, today, unignored, type Accepted, type Overridden, type Verdict } from "./gold.ts"
+import { acceptHeld, dropGold, goldFile, holdingGold, LockError, readGold, today, unignored, type Accepted, type Held, type Overridden, type Verdict } from "./gold.ts"
 import { booksOf, canPass, judgesOf, judgeUnits, type Judged, type Pair, type Ready } from "./judging.ts"
 import { heldRules, heldShareOf } from "./held.ts"
 import { whileJudging } from "./lock.ts"
 import { roundBudget, roundsUsed } from "./rounds.ts"
-import type { Result } from "./run.ts"
+import { drawUnits, type Result } from "./run.ts"
 import { changedScope, matches, selectUnits } from "./select.ts"
 import { breakText, cardDigest, type Cheap } from "./stages.ts"
 import type { Judge, Unit } from "./types.ts"
+import { faultText } from "./fault.ts"
+import { blocks, fromBefore, noteOf } from "./tally.ts"
 
 export type AcceptOptions = {
   readonly units: readonly string[]
@@ -26,6 +28,9 @@ export type AcceptOptions = {
 }
 
 export type Reason = Overridden & { readonly unit: string }
+
+const findingsCell = (result: Result): string[] =>
+  result.findings.length === 0 ? [] : [`${count(result.findings.length, "finding")}: ${[...new Set(result.findings.map((finding) => finding.code))].join(", ")}`]
 
 export const reservedBy = new Set(["judges", "no judge"])
 
@@ -45,11 +50,18 @@ const cheapReasons = (cheap: Extract<Cheap, { status: "failed" }>): Reason[] => 
   ]
 }
 
-const reasonOfState = { no: "no", split: "split", provisional: "one vendor", unanswered: "unanswered" } as const
+const reasonOfState = { no: "no", provisional: "one vendor", unanswered: "unanswered" } as const
+
+const saidBy = (given: Pair["answers"][number]): string => {
+  const answer = given.answer
+  if (answer === undefined) return `${given.judge} no answer`
+  const word = answer.fault !== undefined ? `no: ${faultText(answer.fault)}` : noteOf(answer) !== undefined ? "no, a note" : answer.answer
+  return `${given.judge} (${given.vendor}) ${word}`
+}
 
 const pairDetail = (pair: Pair): string =>
-  `${pair.rule}: ${pair.answers.map((given) => (given.answer === undefined ? `${given.judge} no answer` : `${given.judge} (${given.vendor}) ${given.answer.answer}`)).join(", ")}${pair.answers
-    .filter((given) => given.answer?.answer === "no")
+  `${pair.rule}: ${pair.answers.map(saidBy).join(", ")}${pair.answers
+    .filter((given) => blocks(given.answer))
     .slice(0, 1)
     .map((given) => `; "${given.answer?.evidence ?? ""}"`)
     .join("")}`
@@ -90,13 +102,14 @@ const verdictsOf = (results: readonly Result[], overrode?: readonly Overridden[]
     return {
       look: { id: result.look, ...(result.case === undefined ? {} : { case: result.case }) },
       data: result.status === "gone" ? undefined : result.digest,
+      findings: result.findings,
       ...(mine === undefined ? {} : { overrode: mine }),
     }
   })
 
 type Answers = Record<string, Record<string, Record<string, Book["answers"][string][string][string]>>>
 
-const settleAnswers = (context: Context, plan: Plan, relied: Book | undefined, drawn: ReadonlySet<string>, everyLook: boolean): void => {
+const settleAnswers = (context: Context, plan: Plan, relied: Book | undefined, drawn: ReadonlySet<string>, everyLook: boolean, held: Held): void => {
   if (plan.cheap.status === "no card") return
   const card = plan.cheap.card
   const { root } = context.project
@@ -125,7 +138,7 @@ const settleAnswers = (context: Context, plan: Plan, relied: Book | undefined, d
       }
     }
     return changed ? { ...book, round: Math.max(book.round, relied?.round ?? 0), answers } : undefined
-  })
+  }, held)
 }
 
 export const gatedAccept = async (context: Context, options: AcceptOptions): Promise<number> => {
@@ -186,6 +199,19 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
     reasons.push(...judged.unpainted.map((unit) => ({ unit, reason: "no image", detail: "the adapter draws no image, so no judge can see it" })))
   }
   const refusedIds = [...new Set(reasons.map((reason) => reason.unit))]
+  const settling = narrowed ? plans.filter((plan) => plan.cheap.status !== "no card" && (by !== undefined || !refusedIds.includes(plan.unit.id))).map((plan) => plan.unit) : []
+  const everyLook = new Map(
+    settling.length === 0
+      ? []
+      : (
+          await drawUnits(project, settling, {
+            want: { data: false, images: "none" },
+            warn: (line) => warnings.add(line),
+            ...(context.jobs === undefined ? {} : { jobs: context.jobs }),
+            ...(context.crew === undefined ? {} : { crew: context.crew }),
+          })
+        ).map((sheet) => [sheet.unit, sheet.results] as const),
+  )
   const at = today(context.now())
   const accepted: Result[] = []
   const failed: Result[] = []
@@ -214,10 +240,14 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
     }
     const lookBy = by ?? (judgedUnit ? "judges" : "no judge")
     try {
-      const write = (): void => {
-        if (acceptGold(plan.file, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
-        if (card !== undefined) settleAnswers(context, plan, book, new Set<string>(plan.cheap.all.flatMap((result) => (result.digest === undefined ? [] : [result.digest]))), !narrowed)
-      }
+      const write = (): void =>
+        holdingGold(plan.file, (held) => {
+          if (acceptHeld(held, plan.unit.id, verdictsOf(plan.cheap.all, override), lookBy, at, root, record)) files++
+          if (card === undefined) return
+          const now = [...plan.cheap.all, ...(everyLook.get(plan.unit) ?? [])]
+          const whole = !narrowed || (everyLook.has(plan.unit) && now.every((result) => result.status !== "error"))
+          settleAnswers(context, plan, book, new Set<string>(now.flatMap((result) => (result.digest === undefined ? [] : [result.digest]))), whole, held)
+        })
       if (card === undefined) write()
       else await whileJudging([plan.file], async () => write())
       accepted.push(...plan.cheap.all.filter((result) => result.status !== "same"))
@@ -235,6 +265,16 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
   const unjudged = checked.filter((cheap) => cheap.status === "no card").map((cheap) => cheap.unit.id)
   const judgedIds = judgeable.map((each) => each.unit.id).filter((id) => !refusedIds.includes(id))
   const shown = shownReasons(reasons)
+  const hiddenOf = new Map(judgeable.map((each) => [each.unit.id, heldRules(each.asks, share)] as const))
+  const noted = new Map<string, number>()
+  const older = new Map<string, number>()
+  for (const pair of judged?.pairs ?? []) {
+    if (hiddenOf.get(pair.unit)?.has(pair.rule) === true) continue
+    const notes = pair.answers.filter((given) => noteOf(given.answer) !== undefined).length
+    if (notes > 0) noted.set(pair.unit, (noted.get(pair.unit) ?? 0) + notes)
+    const before = pair.answers.filter((given) => fromBefore(given.answer)).length
+    if (before > 0) older.set(pair.unit, (older.get(pair.unit) ?? 0) + before)
+  }
   const verb = by === undefined ? "refused" : "overridden"
   emit(
     context,
@@ -253,9 +293,15 @@ export const gatedAccept = async (context: Context, options: AcceptOptions): Pro
       ...columns(shown.map((reason) => [verb, reason.unit, reason.reason, [reason.look ?? "", reason.case ?? ""].filter((part) => part !== "").join(" "), reason.detail])),
       ...(judged === undefined ? [] : failedLines(judged, "accept")),
       ...(recorded.length === 0 ? [] : [`overridden by ${by ?? ""}, recorded in ${recorded.join(", ")}`]),
-      ...judgedIds.map((id) => `judged  ${id}  every rule passed with ${String(minVendors)} vendors or more`),
+      ...judgedIds.map((id) => {
+        const notes = noted.get(id) ?? 0
+        const before = older.get(id) ?? 0
+        const kept = `; ${count(notes, "objection")} kept as ${notes === 1 ? "a note" : "notes"}`
+        if (before === 0) return `judged  ${id}  every rule passed with ${String(minVendors)} vendors or more${notes === 0 ? "" : `${kept}: skiair eval ${quoted([id])}`}`
+        return `judged  ${id}  every rule passed with ${String(minVendors)} vendors or more${kept}, ${String(before)} of them stored before 0.4.0 with no fault kind, when a no blocked; to have them judged again: skiair eval ${quoted([id])} --reask-notes`
+      }),
       ...(judges.length === 0 ? [] : unjudged.map((id) => `${id}  no card, so no judgment was made`)),
-      ...columns(order(accepted).map((result) => [result.status === "gone" ? "dropped" : "accepted", result.unit.id, ...named(result)])),
+      ...columns(order(accepted).map((result) => [result.status === "gone" ? "dropped" : "accepted", result.unit.id, ...named(result), ...findingsCell(result)])),
       ...columns(order(failed).map((result) => ["error", result.unit.id, ...named(result), result.error ?? ""])),
       ...(units.length === 0 && dropping.length === 0 && kept.length === 0
         ? [`no unit changed since ${options.base ?? "HEAD"}, so nothing was accepted; run \`skiair check\` to see every unit`]

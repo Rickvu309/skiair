@@ -13,7 +13,8 @@ import { runWithReask } from "./reask.ts"
 import { bookOf, takeRound } from "./rounds.ts"
 import { drawUnits, type Only } from "./run.ts"
 import type { Cheap } from "./stages.ts"
-import { givenBy, pairState, type Given, type PairState } from "./tally.ts"
+import { givenBy, noteOf, pairState, type Given, type PairState } from "./tally.ts"
+import { faultsOf, judgedNo } from "./fault.ts"
 import type { Judge, Rule, Unit } from "./types.ts"
 
 export type Ready = Extract<Cheap, { status: "ready" }>
@@ -76,9 +77,12 @@ export const loopJudgesOf = (judges: readonly Judge[]): readonly Judge[] => (jud
 
 export const digestsOf = (each: Ready): Digest[] => [...new Set(each.results.flatMap((result) => (result.digest === undefined ? [] : [result.digest])))]
 
-export const missing = (book: Book, judge: Judge, each: Ready, rules: readonly Rule[] = each.asks): { digest: Digest; rules: Rule[] }[] =>
+export const missing = (book: Book, judge: Judge, each: Ready, rules: readonly Rule[] = each.asks, reaskNotes = false): { digest: Digest; rules: Rule[] }[] =>
   digestsOf(each).flatMap((digest) => {
-    const lacking = rules.filter((rule) => storedAnswer(book, judge, digest, ruleKey(each.card, rule)) === undefined)
+    const lacking = rules.filter((rule) => {
+      const stored = storedAnswer(book, judge, digest, ruleKey(each.card, rule))
+      return stored === undefined || (reaskNotes && noteOf(stored) !== undefined)
+    })
     return lacking.length === 0 ? [] : [{ digest, rules: lacking }]
   })
 
@@ -133,13 +137,14 @@ const images = async (context: Context, needs: readonly Need[], only: Only, warn
 export type Asking = {
   readonly judges: readonly Judge[]
   readonly minVendors: number
+  readonly reaskNotes?: boolean
 }
 
 const needsOf = (asking: Asking, books: ReadonlyMap<Unit, Book>, ready: readonly Ready[]): Map<Judge, Need[]> =>
   new Map(
     asking.judges.map((judge) => [
       judge,
-      ready.flatMap((each) => missing(books.get(each.unit) as Book, judge, each).map((need): Need => ({ unit: each.unit, ready: each, ...need }))),
+      ready.flatMap((each) => missing(books.get(each.unit) as Book, judge, each, each.asks, asking.reaskNotes === true).map((need): Need => ({ unit: each.unit, ready: each, ...need }))),
     ]),
   )
 
@@ -172,6 +177,7 @@ export const judgeUnits = async (context: Context, ready: readonly Ready[], aski
       const at = today(context.now())
       const reports = await Promise.all(
         asking.judges.map(async (judge): Promise<JudgeReport> => {
+          const needOf = (picture: Picture): Need => (needs.get(judge) ?? []).find((each) => each.unit === picture.unit && each.digest === picture.digest) as Need
           const pictures: Picture[] = (needs.get(judge) ?? []).flatMap((need) => {
             const image = found.get(need.digest)
             return image === undefined || !rounds.has(need.unit) ? [] : [{ unit: need.unit, card: need.ready.card, digest: need.digest, image, rules: need.rules }]
@@ -199,11 +205,22 @@ export const judgeUnits = async (context: Context, ready: readonly Ready[], aski
               const fresh: Fresh[] = group.flatMap(({ picture, name }) =>
                 picture.rules.map((rule) => {
                   const given = outcome.answers[name]?.[rule.id]
+                  const answer = given?.answer ?? "no"
+                  const places = needOf(picture).ready.results.find((result) => result.digest === picture.digest)?.places
                   return {
                     judge: judge.id,
                     look: picture.digest,
                     rule: ruleKey(picture.card, rule),
-                    stored: { rule: rule.id, answer: given?.answer ?? "no", evidence: (given?.evidence ?? "").trim(), at, round, vendor: judge.vendor, ...(judge.model === undefined ? {} : { model: judge.model }) },
+                    stored: {
+                      rule: rule.id,
+                      answer,
+                      evidence: (given?.evidence ?? "").trim(),
+                      ...(answer === "no" ? judgedNo((given as { fault?: unknown } | undefined)?.fault, faultsOf(picture.card), places) : {}),
+                      at,
+                      round,
+                      vendor: judge.vendor,
+                      ...(judge.model === undefined ? {} : { model: judge.model }),
+                    },
                   }
                 }),
               )

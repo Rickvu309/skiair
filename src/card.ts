@@ -1,5 +1,6 @@
 import { SetupError } from "./config.ts"
-import type { Card, Measure, Rule, Unit } from "./types.ts"
+import { defaultFaults } from "./fault.ts"
+import type { Card, FaultKind, Measure, Rule, Unit } from "./types.ts"
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 
@@ -59,6 +60,18 @@ const measureOf = (raw: unknown, index: number, fail: (field: string, what: stri
   }
 }
 
+const kindShape = /^[a-z][a-z0-9-]*$/
+
+const faultOf = (raw: unknown, index: number, fail: (field: string, what: string) => never): FaultKind => {
+  const at = `faults[${String(index)}]`
+  if (!isRecord(raw)) return fail(at, `must be { kind, what }; got ${quote(raw)}`)
+  if (typeof raw["kind"] !== "string" || !kindShape.test(raw["kind"])) return fail(`${at}.kind`, `must be lowercase letters, digits and dashes, such as "wrong-value"; got ${quote(raw["kind"])}`)
+  if (!isText(raw["what"])) return fail(`faults[${raw["kind"]}].what`, `must say in words what the fault is; got ${quote(raw["what"])}`)
+  return { kind: raw["kind"], what: raw["what"] }
+}
+
+export const findingOf = (settledBy: string): string | undefined => (settledBy.startsWith("finding:") ? settledBy.slice("finding:".length) : undefined)
+
 export const parseCard = (unit: Unit, raw: unknown): Card | undefined => {
   if (absent(raw)) return undefined
   const fail = (field: string, what: string): never => {
@@ -69,6 +82,14 @@ export const parseCard = (unit: Unit, raw: unknown): Card | undefined => {
   const context = optionalText(raw["context"], (what) => fail("context", what))
   if (!Array.isArray(raw["rules"])) return fail("rules", `must be a list; got ${quote(raw["rules"])}`)
   if (!Array.isArray(raw["measures"])) return fail("measures", `must be a list; got ${quote(raw["measures"])}`)
+  if (!absent(raw["faults"]) && !Array.isArray(raw["faults"])) return fail("faults", `must be a list of { kind, what }, or left out; got ${quote(raw["faults"])}`)
+  const faults = absent(raw["faults"]) ? undefined : (raw["faults"] as unknown[]).map((fault, index) => faultOf(fault, index, fail))
+  const kinds = new Set<string>()
+  for (const fault of faults ?? []) {
+    if (defaultFaults.some((each) => each.kind === fault.kind)) fail(`faults[${fault.kind}]`, "is already on skiair's list of fault kinds")
+    if (kinds.has(fault.kind)) fail(`faults[${fault.kind}]`, "is listed twice")
+    kinds.add(fault.kind)
+  }
   const rules = raw["rules"].map((rule: unknown, index) => ruleOf(rule, index, fail))
   const measures = raw["measures"].map((measure: unknown, index) => measureOf(measure, index, fail))
   const ids = new Set<string>()
@@ -82,7 +103,10 @@ export const parseCard = (unit: Unit, raw: unknown): Card | undefined => {
     measured.add(measure.id)
   }
   for (const rule of rules) {
-    if (rule.settledBy !== undefined && !measured.has(rule.settledBy)) fail(`rules[${rule.id}].settledBy`, `names the measure ${rule.settledBy}, which the card does not have`)
+    if (rule.settledBy === undefined) continue
+    const finding = findingOf(rule.settledBy)
+    if (finding !== undefined && finding.trim() === "") fail(`rules[${rule.id}].settledBy`, `names no finding; write finding:<code>, such as finding:low-contrast`)
+    if (finding === undefined && !measured.has(rule.settledBy)) fail(`rules[${rule.id}].settledBy`, `names the measure ${rule.settledBy}, which the card does not have; name a measure on the card, or a finding as finding:<code>`)
   }
-  return { job: raw["job"], ...(context === undefined ? {} : { context }), rules, measures }
+  return { job: raw["job"], ...(context === undefined ? {} : { context }), rules, measures, ...(faults === undefined || faults.length === 0 ? {} : { faults }) }
 }

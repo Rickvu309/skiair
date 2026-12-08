@@ -5,6 +5,7 @@ export type { Io } from "./commands.ts"
 export { canonical, digest, type Digest } from "./digest.ts"
 export { outside } from "./measure.ts"
 export { pairState, type Given, type PairState } from "./tally.ts"
+export { defaultFaults } from "./fault.ts"
 export { defaultPlants } from "./plants.ts"
 export { decodePng, encodePng, type Pixels } from "./png.ts"
 export {
@@ -18,6 +19,8 @@ export {
   type Card,
   type Config,
   type Drawing,
+  type Fault,
+  type FaultKind,
   type Finding,
   type Judge,
   type Look,
@@ -26,6 +29,8 @@ export {
   type PairAsk,
   type PairBatch,
   type Pick,
+  type Place,
+  type Places,
   type Picks,
   type Plant,
   type Rule,

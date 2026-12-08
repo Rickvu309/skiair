@@ -1,10 +1,18 @@
 import { SetupError } from "./config.ts"
 import { readText, shownPath } from "./files.ts"
-import { besideGold, updateBeside } from "./gold.ts"
+import { besideGold, updateBeside, type Held } from "./gold.ts"
 import type { Digest } from "./digest.ts"
-import type { Answer } from "./types.ts"
+import type { Answer, Fault } from "./types.ts"
 
-export type Stored = Answer & { readonly rule: string; readonly at: string; readonly round: number; readonly vendor?: string; readonly model?: string }
+export type Stored = Omit<Answer, "fault"> & {
+  readonly rule: string
+  readonly at: string
+  readonly round: number
+  readonly vendor?: string
+  readonly model?: string
+  readonly fault?: Fault
+  readonly note?: string
+}
 type Rules = Readonly<Record<string, Stored>>
 type Looks = Readonly<Record<string, Rules>>
 export type Book = { readonly unit: string; readonly round: number; readonly answers: Readonly<Record<string, Looks>> }
@@ -19,7 +27,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 const digestShape = /^sha256:[0-9a-f]{64}$/
 const allowed = new Set(["yes", "no", "n/a"])
-const written = new Set(["rule", "answer", "evidence", "at", "round", "vendor", "model"])
+const written = new Set(["rule", "answer", "evidence", "at", "round", "vendor", "model", "fault", "note"])
+
+const faultShape = (value: unknown): boolean => {
+  if (!isRecord(value) || typeof value["kind"] !== "string" || value["kind"] === "" || !isRecord(value["at"])) return false
+  const at = Object.entries(value["at"])
+  return Object.keys(value).length === 2 && at.length === 1 && ["layer", "text", "region"].includes(at[0]?.[0] ?? "") && typeof at[0]?.[1] === "string" && at[0][1] !== ""
+}
 
 const problemOf = (parsed: unknown, unit: string): string | undefined => {
   if (!isRecord(parsed)) return "it is not a JSON object"
@@ -44,6 +58,8 @@ const problemOf = (parsed: unknown, unit: string): string | undefined => {
         const at = stored["round"]
         if (!Number.isInteger(at) || (at as number) < 0 || (at as number) > (round as number)) return `${where} has a round the file does not count`
         for (const name of ["vendor", "model"]) if (stored[name] !== undefined && (typeof stored[name] !== "string" || stored[name] === "")) return `${where} has a ${name} that is not text`
+        if (stored["fault"] !== undefined && (stored["answer"] !== "no" || !faultShape(stored["fault"]))) return `${where} has a fault that is not a kind and a place on a no`
+        if (stored["note"] !== undefined && (stored["answer"] !== "no" || typeof stored["note"] !== "string" || stored["note"] === "" || stored["fault"] !== undefined)) return `${where} has a note that is not the reason a no is a note`
         if (Object.keys(stored).some((name) => !written.has(name))) return `${where} has a key skiair does not write`
       }
     }
@@ -100,7 +116,17 @@ export const bookText = (book: Book): string =>
       unit: book.unit,
       round: book.round,
       answers: sortedRecord(book.answers, (looks) =>
-        sortedRecord(looks, (rules) => sortedRecord(rules, ({ rule, answer, evidence, at, round, vendor, model }) => ({ rule, answer, evidence, at, round, ...(vendor === undefined ? {} : { vendor }), ...(model === undefined ? {} : { model }) }))),
+        sortedRecord(looks, (rules) => sortedRecord(rules, ({ rule, answer, evidence, at, round, vendor, model, fault, note }) => ({
+          rule,
+          answer,
+          evidence,
+          ...(fault === undefined ? {} : { fault: { kind: fault.kind, at: fault.at } }),
+          ...(note === undefined ? {} : { note }),
+          at,
+          round,
+          ...(vendor === undefined ? {} : { vendor }),
+          ...(model === undefined ? {} : { model }),
+        }))),
       ),
     },
     null,
@@ -124,15 +150,21 @@ const merged = (book: Book, fresh: readonly Fresh[], keep?: Keep): Book => {
   return { ...book, answers }
 }
 
-export const updateBook = (goldFile: string, unit: string, root: string, next: (book: Book) => Book | undefined): Book => {
+export const updateBook = (goldFile: string, unit: string, root: string, next: (book: Book) => Book | undefined, held?: Held): Book => {
   const file = answersFile(goldFile)
   let book: Book = { unit, round: 0, answers: {} }
-  updateBeside(root, goldFile, file, (before) => {
-    const old = bookIn(file, before, unit, root)
-    const made = next(old)
-    book = made ?? old
-    return made === undefined ? undefined : bookText(made)
-  })
+  updateBeside(
+    root,
+    goldFile,
+    file,
+    (before) => {
+      const old = bookIn(file, before, unit, root)
+      const made = next(old)
+      book = made ?? old
+      return made === undefined ? undefined : bookText(made)
+    },
+    held,
+  )
   return book
 }
 

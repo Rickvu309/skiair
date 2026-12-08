@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+When judges split:
+
+- "yes" and "n/a" agree. A pair of a picture and a rule fails only on a "no".
+- A "no" blocks only when it names a fault and says where: `fault: { kind, at }`, with a kind from skiair's list (clipped, overlap, outside, collision, low-contrast, misaligned, missing) or one the card adds in `faults`, and a place that is a layer's name, a label's words or one of nine regions. When the drawing gives `places`, the place is checked against its layers and texts. Any other "no" is stored as a note with the reason; eval and show print it, and it never blocks. One blocking "no" from one judge still blocks.
+- The state `split` is gone: a pair is `pass`, `provisional`, `no` or `unanswered`. eval prints every pair where judges differ, each judge's answer, fault or note reason, and evidence; "yes" and "n/a" that agree print on one line. accept names each blocking no with its fault, records `no` as the reason a `--by` overrode, and counts the notes it passed.
+- `settledBy` may name a finding as `finding:<code>`. Such a rule is never asked of a judge; it is answered by the findings stage on every drawing whose new `checked` list holds the code, and a drawing that does not list it fails the measures stage. accept refuses a drawing that has the finding, unless its gold holds it, as eval does.
+- The judge brief asks for the kind and the place, lists the kinds, and says that a preference is a note. The answer key is unchanged for a card that adds no fault kinds, so an upgrade calls no judge and spends no round: stored "yes" and "n/a" answers are reused, since the new brief asks the same questions and only asks more of a "no". A card that adds `faults` changes what its judges are shown, so its rules are asked again, one round as usual.
+- Answers stored by 0.3.0 keep working and nothing is deleted. A stored "no" has no fault kind, so it reads as a note and no longer blocks; eval and accept say how many there are and that `skiair eval <units> --reask-notes` asks those pairs again, spending one judge round. A look 0.3.0 refused on such a no can now be accepted with no new judging, and accept says so with the count. A stored answer may now hold `fault` or `note`, which 0.3.0 refuses to read.
+
+Faults found on the first real project:
+
+- Findings are part of gold. `accept` records each look's findings in its gold instead of refusing the unit, `check` reports a look whose findings differ from its gold's as `changed` even when its data is the same, and marks it `findings only, data same as gold`, `show` prints the gold's findings and the drawing's, and eval's findings stage fails only on a finding the gold does not hold. `findings: "refuse"` in the config keeps 0.3.0's rule: accept refuses any finding. Gold from 0.3.0 has no findings, so a look accepted with `--by` while it had findings reads as `changed` until it is accepted again.
+- `draw --json` streams one drawing at a time, so a large project's drawings no longer throw `RangeError: Invalid string length`.
+- A `--changed` command starts no worker thread until it has something to draw, so one that reaches no unit starts none.
+- `show` prints the hint that the gold drawing is not cached, and the accept to run, once per unit rather than once per look.
+- `commands` in the config gives the words the hints use for a command, such as `{ accept: "pnpm skiair:accept" }`, and `skiair` for the rest.
+- `check` suggests `accept --changed` or `accept --all` only when the checkout has no change that is not committed; otherwise it names the units and says why.
+- An `accept --look` or `--case` no longer leaves answers for old pictures behind. It drew only the looks it named, so it did not know the other looks' pictures and pruned none. It now reads the digest of every look, and writes the gold and prunes the answers under one hold of the gold lock.
+- A drawing may give `reads`, the files it depends on. `draw` prints them, skiair keeps them per unit in `.skiair/reads`, and `check --changed` adds the units that read a changed file, or whose read files changed since they were last drawn, to the units `reach` names. When `reach` gives no list, the record makes `--changed` exact for units that have one.
+
 ## 0.3.0
 
 - skiair runs on Windows, with the promises it keeps on Linux and macOS: many agents accepting at once lose no accepted look and no stored answer, and no command gives a wrong "same". On Windows a gold lock is held by keeping its file open with no sharing, so Windows itself frees the lock of a process that ended, however it ended, and never lets a second process hold it. See the README's platform note for what differs.
