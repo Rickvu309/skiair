@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process"
 import { pathToFileURL } from "node:url"
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
+import { onTestFinished } from "vitest"
 import { runCli } from "./cli.ts"
 
 export const exampleDir = path.join(import.meta.dirname, "..", "examples", "shapes")
@@ -12,6 +13,7 @@ export const git = (cwd: string, ...args: string[]): string =>
 
 export const project = (files: Readonly<Record<string, string>> = {}, from?: string): string => {
   const dir = mkdtempSync(path.join(tmpdir(), "skiair-"))
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const leftovers = new Set(["skiair", ".skiair", "out", "node_modules"])
   if (from !== undefined) cpSync(from, dir, { recursive: true, filter: (file) => path.dirname(file) !== from || !leftovers.has(path.basename(file)) })
   for (const [file, text] of Object.entries(files)) {
